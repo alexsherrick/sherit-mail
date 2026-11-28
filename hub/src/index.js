@@ -826,13 +826,15 @@ async function logoFrom(href, base) {
 // so a spoofed From never carries it, and the policy stopped being what protects it.
 async function findLogo(dom, { all = false } = {}) {
   if (!dom || FREEMAIL.has(dom)) return all ? [] : null;
-  const found = [], seen = new Set(), take = (got) => { if (!got || seen.has(got.src)) return false; seen.add(got.src); found.push(got); return !all || found.length >= 5; };
+  // `done`: the answer, a list in `all` mode. Returning found[0] when the fifth variant came made the brand job iterate one logo and
+  // throw, every minute, on the same domain (its progress is saved after the loop): stuck at 60 of 5,000 for two days.
+  const found = [], seen = new Set(), done = () => (all ? found : found[0] || null), take = (got) => { if (!got || seen.has(got.src)) return false; seen.add(got.src); found.push(got); return !all || found.length >= 5; };
   if (await dmarcEnforced(dom)) {
     const bimi = (await dnsTxt("default._bimi." + dom)).find((x) => /^v=BIMI1/i.test(x.trim())) || "";
     const l = (/(?:^|;)\s*l\s*=\s*([^;\s]+)/i.exec(bimi) || [])[1];
-    if (l) { const got = await logoFrom(l, "https://" + dom + "/").catch(() => null); if (take(got && { ...got, src: "bimi " + got.src })) return found[0]; }
+    if (l) { const got = await logoFrom(l, "https://" + dom + "/").catch(() => null); if (take(got && { ...got, src: "bimi " + got.src })) return done(); }
   }
-  const home = new URL("https://" + dom + "/"); if (!(await hostOk(home))) return all ? found : found[0] || null;
+  const home = new URL("https://" + dom + "/"); if (!(await hostOk(home))) return done();
   const g = await fetchHops(home, "text/html,*/*;q=0.5");
   if (g.up && /html/i.test(g.up.headers.get("content-type") || "")) {
     const r = g.up.body.getReader(); let html = "", n = 0;
@@ -847,10 +849,10 @@ async function findLogo(dom, { all = false } = {}) {
       picks.push({ href: href.replace(/&amp;/g, "&"), score: /apple-touch-icon/.test(rel) ? 1000 + (size || 180) : svg ? 900 : size });
     }
     // an icon with no size given is tried too, after the sized ones: its own bytes say how big it is (picPx)
-    for (const p of picks.sort((a, b) => b.score - a.score).slice(0, 4)) { if (p.score > 0 && p.score < LOGO_MIN_PX) continue; if (take(await logoFrom(p.href, g.url.href).catch(() => null))) return found[0]; }
+    for (const p of picks.sort((a, b) => b.score - a.score).slice(0, 4)) { if (p.score > 0 && p.score < LOGO_MIN_PX) continue; if (take(await logoFrom(p.href, g.url.href).catch(() => null))) return done(); }
   } else if (g.up) { try { await g.up.body?.cancel(); } catch (_) {} }
-  for (const f of ["/apple-touch-icon.png", "/favicon.ico"]) if (take(await logoFrom(f, home.href).catch(() => null))) return found[0];   // an icon file of 48 px or more
-  return all ? found : found[0] || null;
+  for (const f of ["/apple-touch-icon.png", "/favicon.ico"]) if (take(await logoFrom(f, home.href).catch(() => null))) return done();   // an icon file of 48 px or more
+  return done();
 }
 // The daily job: the domains the list asked for that had none kept, then kept ones past their 30 days, a few dozen a day, at 09:00 UTC
 // whatever the user is doing; arriving mail looks its own sender up at arrival (ingestRaw, prefetchGmail).
@@ -953,7 +955,8 @@ async function logoCorpusTick(env, budgetMs = 20_000) {
   const doms = (await logoTop(env)).domains.slice(0, LOGO_TOP);
   while ((pr.next || 0) < doms.length && Date.now() - t0 < budgetMs && n < 12) {
     const d = doms[pr.next || 0]; pr.next = (pr.next || 0) + 1; n++;
-    for (const v of await findLogo(d, { all: true }).catch(() => [])) { if (Date.now() - t0 > budgetMs + 10_000) break; await logoMarkKeep(env, d, await logoMarkOf(env, v.bytes), "brand"); }
+    // one domain that fails is passed over, never retried every minute: the queue moves on and its progress is saved
+    try { for (const v of await findLogo(d, { all: true })) { if (Date.now() - t0 > budgetMs + 10_000) break; await logoMarkKeep(env, d, await logoMarkOf(env, v.bytes), "brand"); } } catch (_) {}
   }
   // logos kept before fingerprints existed: a few each minute
   if (Date.now() - t0 < budgetMs) {

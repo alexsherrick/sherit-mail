@@ -44,6 +44,12 @@ const SITES = {
   "https://dark.example/": { ct: "text/html", body: '<html><head><link rel="apple-touch-icon" href="/t.png"></head></html>' }, "https://dark.example/t.png": { ct: "image/png", body: png(182, 182) },
   "https://bare.example/": { ct: "text/html", body: "<html><head><title>x</title></head></html>" }, "https://bare.example/favicon.ico": { ct: "image/x-icon", body: new Uint8Array([0, 0, 1, 0, 1, 0, 64, 64, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0]) },
 };
+// a brand whose site offers more than five variants (BIMI and four sized icons, then the two icon files): the brand job takes five
+Object.assign(TXT, { "_dmarc.many.example": "v=DMARC1; p=reject", "default._bimi.many.example": "v=BIMI1; l=https://many.example/bimi.svg" });
+Object.assign(SITES, { "https://many.example/bimi.svg": { ct: "image/svg+xml", body: SVG.replace("#e00", "#0a0") },
+  "https://many.example/": { ct: "text/html", body: '<html><head><link rel="apple-touch-icon" sizes="180x180" href="/a.png"><link rel="icon" sizes="192x192" href="/b.png"><link rel="icon" sizes="128x128" href="/c.png"><link rel="icon" sizes="96x96" href="/d.png"></head></html>' },
+  "https://many.example/a.png": { ct: "image/png", body: png(190, 190) }, "https://many.example/b.png": { ct: "image/png", body: png(192, 192) }, "https://many.example/c.png": { ct: "image/png", body: png(128, 128) },
+  "https://many.example/d.png": { ct: "image/png", body: png(96, 96) }, "https://many.example/apple-touch-icon.png": { ct: "image/png", body: png(185, 185) } });
 const fetched = [];
 globalThis.fetch = async (input, init = {}) => {
   const u = new URL(typeof input === "string" ? input : input.url);
@@ -164,6 +170,14 @@ try {
     await new Promise((r) => setTimeout(r, 5)); const t2 = await mod.__logo.logoCorpusTick(env, 2000);
     const top = JSON.parse(new TextDecoder().decode(objs.get("brands/top.json")));
     check(top.id === "L2" && top.domains.length > 1000 && top.domains.includes("bimi.example") && !top.domains.includes("www.sub.example"), `a list 30 days old is fetched again from Tranco, registrable domains only (${top.id}, ${top.domains.length})`);
+    // a brand with more than five variants: all five fingerprinted, and the job goes on to the next brand and saves how far it got
+    objs.set("brands/top.json", new TextEncoder().encode(JSON.stringify({ id: "L3", at: new Date().toISOString(), domains: ["many.example", "touch.example"] })));
+    objs.delete("brands/progress.json"); sq.prepare("DELETE FROM logo_marks WHERE src = 'brand'").run();
+    let t3 = null, t3err = null; try { t3 = await mod.__logo.logoCorpusTick(env, 5000); } catch (e) { t3err = String(e?.message || e); }
+    const many = sq.prepare("SELECT COUNT(*) n FROM logo_marks WHERE org = 'many.example' AND src = 'brand'").get().n;
+    const after = sq.prepare("SELECT COUNT(*) n FROM logo_marks WHERE org = 'touch.example' AND src = 'brand'").get().n;
+    const pr3 = objs.has("brands/progress.json") ? JSON.parse(new TextDecoder().decode(objs.get("brands/progress.json"))) : {};
+    check(!t3err && many === 5 && after >= 1 && pr3.next === 2, `a brand with more than five logo variants: five fingerprinted, the next brand done and the progress saved (${JSON.stringify({ t3err, many, after, next: pr3.next })})`);
   } else check(false, "no logoCorpusTick");
   const orgs = await mod.default.fetch(new Request("https://hub.example/api/senders/orgs", { headers: { Authorization: "Bearer cli-token" } }), env, ctx).then((r) => r.json());
   check(Array.isArray(orgs.brands) && orgs.brands.includes("touch.example") && !orgs.brands.includes("abc.example"), `the apps get the top sites' names of four letters or more for their name check (${JSON.stringify((orgs.brands || []).slice(0, 4))})`);
