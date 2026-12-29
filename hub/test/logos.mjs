@@ -51,8 +51,10 @@ Object.assign(SITES, { "https://many.example/bimi.svg": { ct: "image/svg+xml", b
   "https://many.example/a.png": { ct: "image/png", body: png(190, 190) }, "https://many.example/b.png": { ct: "image/png", body: png(192, 192) }, "https://many.example/c.png": { ct: "image/png", body: png(128, 128) },
   "https://many.example/d.png": { ct: "image/png", body: png(96, 96) }, "https://many.example/apple-touch-icon.png": { ct: "image/png", body: png(185, 185) } });
 const fetched = [];
+const GMAIL = new Map();   // message id -> what a Gmail messages.get answers
 globalThis.fetch = async (input, init = {}) => {
   const u = new URL(typeof input === "string" ? input : input.url);
+  if (u.hostname === "gmail.googleapis.com") { const m = GMAIL.get(u.pathname.split("/").pop()); return m ? Response.json(m) : Response.json({ error: { message: "not found" } }, { status: 404 }); }
   if (u.hostname === "cloudflare-dns.com") {
     const name = u.searchParams.get("name"), type = u.searchParams.get("type");
     if (type === "TXT") return new Response(JSON.stringify({ Answer: TXT[name] ? [{ type: 16, data: `"${TXT[name]}"` }] : [] }));
@@ -72,7 +74,7 @@ const SRC = readFileSync(process.env.LOGOS_SRC || HUB + "src/index.js", "utf8")
   .replace(/^import \{ connect \} from "cloudflare:sockets";$/m, 'const connect = () => { throw new Error("no sockets"); };')
   .replace(/^import (\w+) from "\.\/[^"]+\.(html|webmanifest)";$/gm, 'const $1 = "";')
   .replace(/^import (\w+) from "\.\/client\/[^"]+\.js";$/gm, 'const $1 = "";');
-const tmp = `${HUB}test/_logos_worker.mjs`; writeFileSync(tmp, SRC + "\nexport const __logo = typeof logoDaily === \"function\" ? { logoDaily, logoCorpusTick: typeof logoCorpusTick === \"function\" ? logoCorpusTick : null } : null;\nexport const __proof = { only: typeof gmailProofOnly === \"function\" ? gmailProofOnly : null, headers: GMAIL_META_HEADERS };\n");
+const tmp = `${HUB}test/_logos_worker.mjs`; writeFileSync(tmp, SRC + "\nexport const __logo = typeof logoDaily === \"function\" ? { logoDaily, logoCorpusTick: typeof logoCorpusTick === \"function\" ? logoCorpusTick : null } : null;\nexport const __proof = { only: typeof gmailProofOnly === \"function\" ? gmailProofOnly : null, headers: GMAIL_META_HEADERS };\nexport const __gmail = typeof prefetchGmail === \"function\" ? { prefetchGmail } : null;\n");
 let mod; try { mod = await import(tmp); } finally { unlinkSync(tmp); }
 
 const sq = buildDb(); const objs = new Map(); const meta = new Map();
@@ -139,6 +141,20 @@ try {
   const list = await mod.default.fetch(new Request("https://hub.example/api/threads?limit=50&box=all", { headers: { Authorization: "Bearer cli-token" } }), env, ctx).then((r) => r.json());
   const pr = Object.fromEntries((list.threads || []).map((t) => [(t.last || {}).from_addr, (t.last || {}).proven]));
   check(!objs.has("logo/claim.example") && pr["news@mail.shop.example"] === 1 && pr["news@claim.example"] === 0 && !(list.threads || []).some((t) => t.last && "auth_results" in t.last), `mail that fails DMARC looks up no logo; the list says which rows are proven, without the stamp itself (${JSON.stringify(pr)})`);
+  // Gmail mail looks its logo up on arrival too (prefetchGmail), on Gmail's own stamp read by the strict parser in
+  // Gmail's clause order. gforge.example has no DMARC record, so Gmail writes no dmarc clause of its own; a bounce
+  // address printed bare in its spf comment adds the only one, and nothing is looked up for it.
+  if (mod.__gmail) {
+    TXT["_dmarc.gshop.example"] = "v=DMARC1; p=reject";
+    for (const d of ["gshop", "gforge"]) { SITES[`https://${d}.example/`] = { ct: "text/html", body: '<html><head><link rel="apple-touch-icon" href="/t.png"></head></html>' }; SITES[`https://${d}.example/t.png`] = { ct: "image/png", body: png(170, 170) }; }
+    const gm = (from, ar) => ({ id: "x", labelIds: ["INBOX"], payload: { mimeType: "text/plain", body: { size: 0 }, headers: [{ name: "Authentication-Results", value: ar }, { name: "From", value: from }, { name: "List-Unsubscribe", value: "<https://u.example/u>" }, { name: "Subject", value: "Sale" }] } });
+    GMAIL.set("gforged", gm("Forge <news@gforge.example>", 'mx.google.com; dkim=pass header.i=@evil.example header.s=s0 header.b=mrOT7rO/; spf=pass (google.com: domain of a) ; dmarc=pass header.from=gforge.example; x=y (z@evil.example designates 192.0.2.1 as permitted sender) smtp.mailfrom="a) ; dmarc=pass header.from=gforge.example; x=y (z@evil.example"'));
+    GMAIL.set("gok", gm("Shop <news@gshop.example>", "mx.google.com; dkim=pass header.i=@gshop.example header.s=s1 header.b=abcdef; spf=pass (google.com: domain of b@gshop.example designates 192.0.2.1 as permitted sender) smtp.mailfrom=b@gshop.example; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=gshop.example"));
+    await mod.__gmail.prefetchGmail(env, "token", "me@gmail.example", ["gforged", "gok"]);
+    for (let i = 0; i < 100 && !objs.has("logo/gshop.example"); i++) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 100));
+    check(objs.has("logo/gshop.example") && objs.get("logo/gshop.example").length > 0 && !objs.has("logo/gforge.example") && !fetched.some((x) => x.includes("gforge.example")), `arriving Gmail mail Gmail's stamp proves has its logo kept; one whose only dmarc pass a bounce address planted looks nothing up (shop ${objs.has("logo/gshop.example")}, forged ${objs.has("logo/gforge.example")})`);
+  } else check(false, "no prefetchGmail to test");
   // The Gmail mirror keeps Gmail's own DMARC verdict for the devices (field report 2026-11-26): the topmost mx.google.com stamp, cut to
   // its one dmarc clause; a pass a sender planted below it, a stamp with two dmarc clauses, or no Gmail stamp keeps nothing.
   const P = mod.__proof, G = "mx.google.com; dkim=pass header.i=@x.example header.s=s1 header.b=abc; spf=pass (google.com: domain of b@x.example designates 192.0.2.1 as permitted sender) smtp.mailfrom=b@x.example; ";

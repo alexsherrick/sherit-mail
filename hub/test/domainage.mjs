@@ -32,7 +32,7 @@ check(r.body.domain === "jhgbmk.info" && asked.length === 1, "a subdomain is loo
 r = await get("shop.example.co.uk"); check(r.body.domain === "example.co.uk", `a two-label suffix keeps three labels (${r.body.domain})`);
 for (const bad of ["localhost", "10.0.0.1", "printer.lan", "", "a"]) { const n = asked.length; r = await get(bad); check(r.status === 400 && asked.length === n, `refused without a lookup: ${JSON.stringify(bad)}`); }
 sq.exec("DELETE FROM events WHERE kind = 'rdap'"); const n0 = asked.length; let limited = 0;
-for (let i = 0; i < 62; i++) { r = await get(`d${i}.example`); if (r.body.limited) limited++; }   //.example's registry is in the stub directory
+for (let i = 0; i < 62; i++) { r = await get(`d${i}.example`); if (r.body.limited) limited++; }   // example's registry is in the stub directory
 check(asked.length - n0 === 60 && limited === 2, `at most 60 RDAP requests in 15 minutes (${asked.length - n0} made, ${limited} refused)`);
 check(directoryFetches === 1, `IANA's directory is fetched once, not per lookup (${directoryFetches})`);
 { // a failed lookup is remembered for a day, not a month

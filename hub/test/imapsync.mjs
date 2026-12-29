@@ -38,7 +38,7 @@ globalThis.__fakeConnect = ({ hostname, port }) => {
     const [tag, cmd, ...rest] = line.split(" "); const C = (cmd || "").toUpperCase(); const R = rest.join(" ");
     if (C === "AUTHENTICATE") { srv.logins++; if (srv.refuse) return say(`${tag} NO [AUTHENTICATIONFAILED] Authentication failed.\r\n`); return say(`${tag} OK [CAPABILITY IMAP4rev1 MOVE UIDPLUS] Logged in\r\n`); }
     if (C === "LIST") return say(`* LIST (\\HasNoChildren) "." "INBOX"\r\n* LIST (\\HasNoChildren \\Sent) "." "INBOX.Sent"\r\n* LIST (\\HasNoChildren \\Trash) "." "INBOX.Trash"\r\n* LIST (\\HasNoChildren \\Archive) "." "INBOX.Archive"\r\n* LIST (\\HasNoChildren) "." "INBOX.Snoozed"\r\n${tag} OK done\r\n`);
-    if (C === "SELECT") { BOX = folderMsgs(R.replace(/^"|"$/g, "")); const next = BOX.length ? Math.max(...BOX.map((m) => m.uid)) + 1 : 1; return say(`* ${BOX.length} EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT ${next}] ok\r\n${tag} OK [READ-WRITE] done\r\n`); }
+    if (C === "SELECT") { BOX = folderMsgs(R.replace(/^"|"$/g, "")); const next = BOX.reduce((a, m) => Math.max(a, m.uid), 0) + 1; return say(`* ${BOX.length} EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT ${next}] ok\r\n${tag} OK [READ-WRITE] done\r\n`); }
     if (C === "UID" && /^SEARCH/i.test(R)) { const m = /UID (\d+):(\*|\d+)/i.exec(R); const lo = +m[1], hi = m[2] === "*" ? Infinity : +m[2]; return say(`* SEARCH ${BOX.filter((x) => x.uid >= lo && x.uid <= hi).map((x) => x.uid).join(" ")}\r\n${tag} OK done\r\n`); }
     if (C === "UID" && /^FETCH/i.test(R)) {
       const set = R.split(" ")[1]; const full = /BODY\.PEEK\[\]/i.test(R), headOnly = /BODY\.PEEK\[HEADER\]/i.test(R), sized = /RFC822\.SIZE/i.test(R);
@@ -291,6 +291,16 @@ const sentFolder = () => sq.prepare("SELECT highwater, lowwater, exists_count, l
   check(count() === 61 && c.sent?.backfilled === 10 && f3.lowwater === 101, `the next run reads the 10 older ones left (older ${c.sent?.backfilled}, lowest UID ${f3.lowwater})`);
   const d = await sync(); const f4 = sentFolder();
   check(count() === 61 && f4.lowwater === 1 && !f4.last_error && d.sent?.backfilled === 0, `then the folder is marked complete and nothing more is read (lowwater ${f4.lowwater}, ${count()} stored)`);
+}
+{ // a mailbox of 130,000 messages: UID SEARCH answers every UID on one line (798,905 bytes, under the 1 MiB line cap), and
+  // uidSearch pushed them as spread arguments, which V8 refuses past about 110,000 ("Maximum call stack size exceeded"): the run died.
+  sq = buildDb(); MSGS.length = 0; SENT.length = 0;
+  const old = imapDate(new Date(Date.UTC(2024, 8, 1, 16, 33, 57)));
+  for (let u = 1; u <= 130000; u++) MSGS.push({ uid: u, internal: old, msgid: `<big${u}@corp.example>`, subject: `Message ${u}` });
+  const r = await sync(); const f = sq.prepare("SELECT highwater, lowwater, last_error FROM imap_folders WHERE account = ? AND folder = 'INBOX'").get(ACCT) || {};
+  const n = sq.prepare("SELECT COUNT(*) n FROM messages WHERE ingest_source = 'imap'").get().n;
+  check(n === 100 && f.highwater === 130000 && f.lowwater === 129901 && !f.last_error, `a 130,000-message mailbox syncs its newest 100 (stored ${n}, UIDs ${f.lowwater}..${f.highwater}, error ${f.last_error || "none"}; ${JSON.stringify(r).slice(0, 160)})`);
+  MSGS.length = 0;
 }
 if (fails.length) { console.log(`\n${fails.length} FAILED`); process.exit(1); }
 console.log("\nall work-mailbox sync checks passed");

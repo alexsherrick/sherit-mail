@@ -10,15 +10,33 @@ const STATIC_URLS = ["/sqlite3.mjs", "/sqlite3.wasm"]; // big and immutable: cac
 // after which every launch goes to the network for the document. That is exactly the shape of "the app takes a second to open".
 // Each entry is now cached independently, so one bad fetch costs one entry instead of all of them.
 // (Also verified the same day: `cache-control: no-store` does NOT prevent Cache API storage; the shell caches fine despite it.)
+// A deploy reaches Cloudflare's machines over several seconds, and for those seconds one device can be answered by both builds.
+// On 2026-12-29 at 15:07:37 the phone got this file from the new build and "/" and "/app.js" from the old one a second later,
+// filed the old app under the new build's name, and served it from then on: every tap on "New version ready" reloaded the same
+// old app, and a force stop could not clear it. The page and the bundle now say which build they are
+// (x-app-version, written by the hub), and neither is kept under this build's name unless it is this build. While the old build
+// still answers, install waits and asks again: about 97 s in all, past the 75 s the two builds were measured answering side by side
+// after that deploy (the first schedule gave up at 35.5 s). A browser that ends a long install early fails it, which
+// leaves the device where giving up does: on the build it runs, until the next reload asks again.
+const VERSIONED = ["/", "/app.js"];
+const RETRY_MS = [2000, 5000, 10000, 20000, 30000, 30000];
+const isThisBuild = (path, r) => !VERSIONED.includes(path) || r.headers.get("x-app-version") === VERSION;
 async function precache(c) {
   const failed = [];
   await Promise.all(SHELL_URLS.map(async (u) => {
     try {
-      const r = await fetch(u, { credentials: "same-origin" });
-      if (!r.ok) throw new Error(u + " HTTP " + r.status);
+      const path = new URL(u, location.origin).pathname;
+      let r;
+      for (let i = 0; ; i++) {
+        r = await fetch(u, { credentials: "same-origin", cache: VERSIONED.includes(path) ? "no-store" : "default" });
+        if (!r.ok) throw new Error(u + " HTTP " + r.status);
+        if (isThisBuild(path, r) || i >= RETRY_MS.length) break;
+        await new Promise((res) => setTimeout(res, RETRY_MS[i]));
+      }
+      if (!isThisBuild(path, r)) throw new Error(u + " is build " + (r.headers.get("x-app-version") || "unknown") + ", not " + VERSION);
       // A signed-out "/" is also a 200: the sign-in page. The fetch handler already refuses to cache it as the shell; install
       // must refuse too, or a session that lapsed between page load and worker install would bake the login page in as the app.
-      if (new URL(u, location.origin).pathname === "/" && r.headers.get("x-app-shell") !== "1") throw new Error("/ was not the app shell");
+      if (path === "/" && r.headers.get("x-app-shell") !== "1") throw new Error("/ was not the app shell");
       await c.put(u, r.clone());
     } catch (err) { failed.push(String(err && err.message || err)); }
   }));
@@ -72,11 +90,13 @@ self.addEventListener("fetch", (e) => {
     const c = await caches.open(SHELL);
     // `/app.js` joins `/` in ignoring the query string. The page asks for `/app.js?v=<version>` while precache stored the
     // bare path, so an exact match could never hit and every new build fetched the bundle twice: once to precache, once
-    // for the page. Safe because the cache NAME carries the build version: every entry in this cache is this build's.
+    // for the page. Safe because every entry in this cache is this build's: the cache NAME carries the build version, and
+    // precache and keep() store "/" and "/app.js" only when their x-app-version says so.
     // Deliberately NOT extended to `/icons/…`, whose `?v=` is hand-rolled and outside the version hash.
     const hit = await c.match(e.request, { ignoreSearch: url.pathname === "/" || url.pathname === "/app.js" });
-    const keep = (r) => { if (r && r.ok && (url.pathname !== "/" || r.headers.get("x-app-shell") === "1")) c.put(e.request, r.clone()); return r; };
-    // The cache name carries the build version, so a hit is BY CONSTRUCTION already the current build. The old background
+    // A response from the other build during a deploy is still answered (the page then sees it is behind and asks again), never kept.
+    const keep = (r) => { if (r && r.ok && (url.pathname !== "/" || r.headers.get("x-app-shell") === "1") && isThisBuild(url.pathname, r)) c.put(e.request, r.clone()); return r; };
+    // Every entry is this build's (above), so a hit is already the current build. The old background
     // re-fetch behind every hit could therefore never find anything new: it was one wasted request per shell request, on every
     // launch, on mobile data. A new build arrives as a new worker, not as a refreshed entry.
     if (hit) return hit;

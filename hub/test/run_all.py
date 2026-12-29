@@ -4,7 +4,7 @@ Every test file in test/ that runs on its own: the browser tests (*.py) and the 
 Each test's whole output goes to <logs>/<name>.log; the summary lists failures first, then the slowest. The slowest tests start
 first (times from the last run, in ~/.cache/hub-tests/times.json), so the run is not left waiting on one long test at the end.
 A test that holds time limits says "run_all: alone" in its first lines; those run one at a time after the rest.
-Usage: python3 test/run_all.py [-j N] [--control] [--only a,b] [--logs DIR] [name...] (from hub/; exit 1 if any test failed)
+Usage: python3 test/run_all.py [-j N] [--control] [--only a,b] [--logs DIR] [name ...] (from hub/; exit 1 if any test failed)
   -j N tests at once (default: two thirds of the cores, at least 2; 12 on an 18-core Mac, 105 of 105 in three runs)
   --control also run each test's pass against an older app.js (CONTROL=1), which proves the test catches what it was written for
   name run only these files (e.g. rowlook.py smoke.cjs); --only takes the same as a comma list"""

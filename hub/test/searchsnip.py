@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A search's preview line reads the way the mail does. The search index kept a mail's HTML with its tags gone but its
-comments' contents read as words and its entities left encoded, so a newsletter built for Outlook (<!--[if mso]>...
-<o:PixelsPerInch>96</o:PixelsPerInch>... <![endif]--> and <!--<![endif]-->) was previewed in a search as
-"&lt;!-- 96 &lt;!-- Join us at...". In Chromium, with the app's own search worker (SQLite FTS5 in the page):
+comments' contents read as words and its entities left encoded, so a newsletter built for Outlook (<!--[if mso]> ...
+<o:PixelsPerInch>96</o:PixelsPerInch> ... <![endif]--> and <!--<![endif]-->) was previewed in a search as
+"&lt;!-- 96 &lt;!-- Join us at ...". In Chromium, with the app's own search worker (SQLite FTS5 in the page):
   - a cached body in that shape is indexed without its comments and with its entities read ("&amp;" is "&");
   - a search for it previews its first words, with no "<!--", no "&lt;" and no word from inside a comment;
   - an unclosed comment hides what follows it, as the browser does, and keeps what came before;

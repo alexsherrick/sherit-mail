@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 
 HUB = Path(__file__).resolve().parent.parent
 CLIENT = HUB / "src" / "client"
-PUBLIC = HUB / "public"   # immutable files now ship as Workers Static Assets from./public
+PUBLIC = HUB / "public"   # immutable files now ship as Workers Static Assets from ./public
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/mail-preview"); OUT.mkdir(parents=True, exist_ok=True)
 BUNDLE = "\n".join((CLIENT / f).read_text() for f in ["perf.js", "store.js", "sync.js", "queue.js", "search.js", "trust.js", "app.js"]).replace("__VERSION__", "test")
 # The hub's script policy for the shell (index.js SHELL_CSP), sent when a test asks: preview.CSP = True, or PREVIEW_CSP=1.

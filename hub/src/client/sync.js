@@ -48,7 +48,7 @@ async function gmailBatchGet(email, ids, fields) { // batch calls are reads, how
     const ct = r.headers.get("content-type") || ""; const bm = ct.match(/boundary=([^;]+)/); const text = await r.text();
     const parts = text.split("--" + (bm ? bm[1].replace(/"/g, "") : boundary)).slice(1, -1);
     const out = []; let throttled = 0;
-    for (const p of parts) { const j = p.indexOf("{"); if (j < 0) continue; try { const obj = JSON.parse(p.slice(j, p.lastIndexOf("}") + 1)); if (obj.id) out.push(obj); else if (obj.error?.code === 429) throttled++; } catch (_) {} }
+    for (const p of parts) { const j = p.indexOf("{"); if (j < 0) continue; try { const obj = JSON.parse(p.slice(j, p.lastIndexOf("}") + 1)); if (obj.id) out.push(obj); else if (gmailRateLimited(obj.error?.code, obj)) throttled++; } catch (_) {} }
     if (!out.length && !throttled) throw new Error("batch parse");
     const got = new Set(out.map((m) => m.id)); const missing = ids.filter((id) => !got.has(id));
     if (missing.length) { // Google rejects some sub-requests with "Too many concurrent requests"; wait, then fetch the rest in a smaller batch
@@ -93,6 +93,15 @@ async function rebuildGmailThreads(email, threadKeys) {
 }
 function pace(email) { const s = syncState.progress[email] ||= {}; const now = Date.now(); s.window ||= { start: now, n: 0 }; if (now - s.window.start > 60_000) s.window = { start: now, n: 0 }; return s; }
 const gmailCooldown = new Map(); // email -> instant until which no background Gmail call is made (set on any 429; the user's own actions get the quota)
+// Gmail says "over the rate" with a 403 as well as a 429: the per-user quota answers 403 userRateLimitExceeded (or
+// rateLimitExceeded), and the app rolled such an action back as refused. Only those reasons: any other 403 (no permission, the domain's
+// policy, the project's daily cap) stays a refusal.
+const GMAIL_RATE_REASONS = new Set(["rateLimitExceeded", "userRateLimitExceeded"]);
+function gmailRateLimited(status, body) {
+  if (status === 429) return true; if (status !== 403) return false;
+  const e = (body && body.error) || {};
+  return (e.errors || []).some((x) => GMAIL_RATE_REASONS.has(x && x.reason)) || e.status === "RESOURCE_EXHAUSTED" || (e.details || []).some((x) => x && x.reason === "RATE_LIMIT_EXCEEDED");
+}
 const cooldownLeft = (email) => Math.max(0, (gmailCooldown.get(email) || 0) - Date.now());
 async function throttleGets(email, n) {
   const s = pace(email);
@@ -382,7 +391,7 @@ async function applyHubDeletions(ids) {
 async function flushDeferredDeletes() {
   const ids = (await idb.meta("hubDeferredDeletes")) || []; if (!ids.length) return 0;
   const n = await applyHubDeletions(ids);
-  if (n) { rebuildHubMsgIds(); if (typeof render === "function") render(); }
+  if (n) { rebuildHubMsgIds(); if (typeof arrive === "function") arrive(); else if (typeof render === "function") render(); }   // one redraw per burst
   return n;
 }
 // Built from every hub thread this device knows, not from the rows of one page, so a delta keeps the Gmail-copy dedupe set complete.

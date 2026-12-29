@@ -3,6 +3,8 @@
 and the app shows a "Letterhead" box only for such a From, on by default. Headless Chromium and WebKit over the fake network. Checks:
 the box is hidden for an unbranded From; it appears, ticked, when the From is on the branded domain, hides again on a switch back,
 and comes back ticked; a send with it unticked posts plain: true, a send with it ticked posts no plain; the reply box does the same.
+A brand the hub lists in brands_off starts unticked, in the reply box and the composer; ticked, the reply posts
+letterhead: true; left unticked, plain: true; the other brand still starts ticked.
 Usage: python3 test/letterhead.py (exit 1 on any failed check)"""
 import sys
 sys.path.insert(0,"test")
@@ -12,7 +14,7 @@ srv=preview.serve(); base=f"http://127.0.0.1:{srv.server_address[1]}/"
 fails=[]
 def check(c,m):
     print(("ok   " if c else "FAIL ")+m); (c or fails.append(m))
-SUPPORT="support@domain7.example"; MINE="sam@yourdomain.example"
+SUPPORT="support@domain7.example"; MINE="sam@yourdomain.example"; OFF="hello@brand8.example"
 SETUP="""() => {
   window.mh.state.me.brands = ['domain7.example'];
   window.mh.state.me.identities.push({ email: 'support@domain7.example', display_name: 'Brandseven Support', domain: 'domain7.example' });
@@ -64,6 +66,24 @@ with sync_playwright() as pw:
         page.wait_for_function("() => window.__sent.some((s) => /\\/reply$/.test(s.url))", timeout=8000); preview.settle(page, 200)
         rep = page.evaluate("() => window.__sent.filter((s) => /\\/reply$/.test(s.url)).pop().body")
         check(rep.get("from") == SUPPORT and rep.get("plain") is True, f"{name}: the unticked reply posts plain: true ({ {k: rep.get(k) for k in ('from','plain')} })")
+        # a brand whose letterhead is off unless asked for: the box shows unticked; ticked, the send says letterhead: true
+        page.evaluate("""() => { window.mh.state.me.brands.push('brand8.example'); window.mh.state.me.brands_off = ['brand8.example'];
+          window.mh.state.me.identities.push({ email: 'hello@brand8.example', display_name: 'brandeight', domain: 'brand8.example' }); }""")
+        set_from(page, "#rfrom", OFF); page.wait_for_timeout(100)
+        check(shown(page, "#rbrandl") and not page.is_checked("#rbrand"), f"{name}: a reply as {OFF}: the box appears, unticked")
+        page.check("#rbrand"); page.fill("#rtext", "This one with the letter."); page.evaluate("() => { window.mh.state.maybeSent = null; }"); page.click("#rsend")
+        page.wait_for_function("() => window.__sent.filter((s) => /\\/reply$/.test(s.url)).length >= 2", timeout=8000); preview.settle(page, 200)
+        rep = page.evaluate("() => window.__sent.filter((s) => /\\/reply$/.test(s.url)).pop().body")
+        check(rep.get("from") == OFF and rep.get("letterhead") is True and "plain" not in rep, f"{name}: ticked, the reply posts letterhead: true ({ {k: rep.get(k) for k in ('from','plain','letterhead')} })")
+        page.click("#composeBtn"); preview.settle(page, 300); set_from(page, "#cfrom", OFF); page.wait_for_timeout(100)
+        check(shown(page, "#cbrandl") and not page.is_checked("#cbrand"), f"{name}: a new message from {OFF} starts unticked")
+        page.fill("#cto", "sam@venue.example"); page.fill("#csub", "Bare one"); page.fill("#ctext", "No letter.")
+        page.evaluate("() => { window.mh.state.maybeSent = null; }"); page.click("#csend")
+        page.wait_for_function("() => window.__sent.filter((s) => /\\/api\\/send$/.test(s.url)).length >= 3", timeout=8000); preview.settle(page, 200)
+        sent = page.evaluate("() => window.__sent.filter((s) => /\\/api\\/send$/.test(s.url)).pop().body")
+        check(sent.get("from") == OFF and sent.get("plain") is True and "letterhead" not in sent, f"{name}: left unticked, it posts plain: true and no letterhead ({ {k: sent.get(k) for k in ('from','plain','letterhead')} })")
+        page.click("#composeBtn"); preview.settle(page, 300); set_from(page, "#cfrom", SUPPORT); page.wait_for_timeout(100)
+        check(page.is_checked("#cbrand"), f"{name}: {SUPPORT}'s letterhead still starts ticked")
         check(not errs, f"{name}: no page errors {errs}")
         b.close()
 print(("\n%d FAILED" % len(fails)) if fails else "\nall passed")

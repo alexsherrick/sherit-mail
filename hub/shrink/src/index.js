@@ -159,7 +159,7 @@ const reap = (env) => getContainer(env.SHRINKER, "shrinker").reap();
 
 export default {
   fetch() { return new Response("not found", { status: 404 }); },
-  // A failed tick fails the scheduled event: Cloudflare records "the first ctx.waitUntil to fail... as the status in the Cron Trigger
+  // A failed tick fails the scheduled event: Cloudflare records "the first ctx.waitUntil to fail ... as the status in the Cron Trigger
   // Past Events table. Otherwise, it will be reported as a success" (scheduled-handler docs). Catching the error here had made every
   // failure read as a success. A result carrying `error` (an instance not ended, time not booked, a start
   // that failed) fails it too.

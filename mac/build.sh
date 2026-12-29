@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build, assemble and sign "Sherit Mail" for macOS../build.sh -> build/Sherit.app
+# Build, assemble and sign "Sherit Mail" for macOS. ./build.sh -> build/Sherit.app
 #  ./build.sh --install -> also copies it to /Applications/Sherit.app
 # Signed with the Developer ID Application identity in the login keychain (hardened runtime). SIGN_ID overrides it.
 set -euo pipefail

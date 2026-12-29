@@ -37,7 +37,7 @@ function r2() {
     delete: async (k) => { for (const x of [].concat(k)) m.delete(x); } };
   return store;
 }
-// the Worker, with its.wasm import turned into a module compiled here
+// the Worker, with its .wasm import turned into a module compiled here
 const src = readFileSync(process.env.IMGWORK_SRC || HUB + "img/src/index.js", "utf8").replace('import SHRINK_WASM from "../wasm/shrink.wasm";', `const SHRINK_WASM = new WebAssembly.Module(${JSON.stringify("__WASM__")});`)
   .replace('import { logoMark } from "./logomark.js";', "const logoMark = async () => null;");   // the logo fingerprint has its own test (logomark.mjs)
 const tmp = HUB + "test/_imgwork_worker.mjs";

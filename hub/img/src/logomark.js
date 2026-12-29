@@ -5,7 +5,7 @@
 // Measured 2026-11-26 on 1,493 logos (the 355 of the user's senders that draw, and 1,138 variants of Tranco's top 1,000):
 //  - copies a copier would serve: the file re-saved as JPEG matched 94 %, as WebP 86 %, shrunk to half and padded 81 % (exact 100 %);
 //  - each sender's logo taken as a stranger's, against every other name's: 20 of 355 matched, 19 of them the same company's other
-//  domain (apple / icloud-content, costco / costcotravel, square / squareup, x / twitter...), 1 two sites on a builder's default icon.
+//  domain (apple / icloud-content, costco / costcotravel, square / squareup, x / twitter ...), 1 two sites on a builder's default icon.
 // Cropping is what lets a shrunk or padded copy match; drawing at 64 px instead of 256 halved the padded copies caught. `sd`, the spread
 // of the grey grid: a flat picture (blank, one colour, under 12) matches anything and is never used.
 // SVG, PNG, JPEG and GIF are drawn by resvg (MPL-2.0, a raster inside an <svg><image>); WebP by logodec.wasm (libwebp); an ICO's

@@ -915,7 +915,12 @@ w.addEventListener("error", (e) => errors.push("window error: " + (e.error?.stac
       const key = `${acct}|${tid}`; let atReconcile = null;
       w.fetch = async (url, o) => {
         const u = String(url);
-        if (u.includes("q=newer_than")) atReconcile = { state: w.mh.state.threads.has(key), painted: !!doc.querySelector(`#threads .t[data-key="${key}"]`) };
+        // The reconcile round trip is held 300 ms, and the row looked for 200 ms into it: new mail is drawn as one arrival (100 ms after
+        // the last of a burst), so it is on screen while that round trip is still out, not at the moment it starts.
+        if (u.includes("q=newer_than")) {
+          atReconcile = { state: w.mh.state.threads.has(key), painted: !!doc.querySelector(`#threads .t[data-key="${key}"]`) };
+          await sleep(200); atReconcile.during = !!doc.querySelector(`#threads .t[data-key="${key}"]`); await sleep(100);
+        }
         if (hubDelayMs && u.includes("/api/threads?limit=500&since_seq")) await sleep(hubDelayMs);
         return realFetch(url, o);
       };
@@ -928,10 +933,10 @@ w.addEventListener("error", (e) => errors.push("window error: " + (e.error?.stac
     const n0 = w.mh.perf.stats["refresh:first-paint"]?.n || 0;
     const fast = await run("gmearly1", "gearly1", "Painted before the reconcile", 0);
     chk(!!fast.atReconcile, "early paint: the reconcile pass ran in this refresh (it is due on almost every reopen)");
-    chk(fast.atReconcile && fast.atReconcile.state && fast.atReconcile.painted, `early paint: a message history delivered is ON SCREEN before the reconcile round trip starts (${JSON.stringify(fast.atReconcile)})`);
+    chk(fast.atReconcile && fast.atReconcile.state && fast.atReconcile.during, `early paint: a message history delivered is ON SCREEN while the reconcile round trip is still out (${JSON.stringify(fast.atReconcile)})`);
     chk((w.mh.perf.stats["refresh:first-paint"]?.n || 0) === n0 + 1, "early paint: refresh:first-paint is recorded for the Speed panel");
-    const slowHub = await run("gmearly2", "gearly2", "Held for the hub", 400);
-    chk(slowHub.atReconcile && slowHub.atReconcile.state && !slowHub.atReconcile.painted, `early paint: while the hub has not answered, a Gmail paint is HELD so a Gmail copy of domain mail cannot flash up (${JSON.stringify(slowHub.atReconcile)})`);
+    const slowHub = await run("gmearly2", "gearly2", "Held for the hub", 900);
+    chk(slowHub.atReconcile && slowHub.atReconcile.state && !slowHub.atReconcile.painted && !slowHub.atReconcile.during, `early paint: while the hub has not answered, a Gmail paint is HELD so a Gmail copy of domain mail cannot flash up (${JSON.stringify(slowHub.atReconcile)})`);
     chk(slowHub.paintedAfter, "early paint: and the held mail is on screen once the refresh completes");
     w.__mock.routes["GET gmail:history?"] = { history: [], historyId: (await w.mh.idb.get("state", "state|" + acct)).historyId };
   }

@@ -123,7 +123,7 @@ function world() {
 }
 const thread = (msgs) => ({ id: "18f3a2b4c5d6e7f8", messages: msgs });
 const gmsg = ({ id = "m1", from = "DoorDash <no-reply@doordash.com>", lu = `<${LINK}>, <mailto:unsub@list.example?subject=unsubscribe>`, post = "List-Unsubscribe=One-Click", ar = AR_DD, sigs = [SIG("mrOT7rO/e+", H_BOTH)], labels = ["INBOX", "CATEGORY_PROMOTIONS"] } = {}) =>
-  ({ id, threadId: "18f3a2b4c5d6e7f8", labelIds: labels, payload: { headers: [{ name: "Authentication-Results", value: ar }, ...sigs.map((s) => ({ name: "DKIM-Signature", value: s })), { name: "From", value: from }, ...(lu ? [{ name: "List-Unsubscribe", value: lu }] : []), ...(post ? [{ name: "List-Unsubscribe-Post", value: post }] : [])] } });
+  ({ id, threadId: "18f3a2b4c5d6e7f8", labelIds: labels, payload: { headers: [...[].concat(ar).map((v) => ({ name: "Authentication-Results", value: v })), ...sigs.map((s) => ({ name: "DKIM-Signature", value: s })), { name: "From", value: from }, ...(lu ? [{ name: "List-Unsubscribe", value: lu }] : []), ...(post ? [{ name: "List-Unsubscribe-Post", value: post }] : [])] } });
 const meta = (id, threadId, from, subject, lu, labels) => ({ id, threadId, labelIds: labels, payload: { headers: [{ name: "From", value: from }, { name: "Subject", value: subject }, ...(lu ? [{ name: "List-Unsubscribe", value: "<https://x.example/u>" }] : [])] } });
 
 { // ---- 5. a DoorDash-shaped mail: the hub reads the headers, one-click, records the answer, sweeps promotions and keeps the order ----
@@ -158,6 +158,111 @@ const meta = (id, threadId, from, subject, lu, labels) => ({ id, threadId, label
   // the same job sent again (a retry after a lost answer): nothing is sent twice
   sent = []; const again = await w.call("POST", "/api/unsubscribe/job", { id: "job-doordash-1", account: "me@gmail.com", thread: "18f3a2b4c5d6e7f8", sender: "no-reply@doordash.com" }); await w.settle();
   check(again.status === 200 && sent.filter((s) => s.url === LINK).length === 0, "a retried request is the same job: no second POST");
+}
+{ // ---- 5a. a subdomain sender: Gmail writes its DMARC pass under the organizational domain, as it did for
+  // send.stickershop.example ("dmarc=pass (p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=stickershop.example"). That pass proves the From only
+  // when Gmail's same stamp passed a DKIM signature whose d= is exactly the From domain, read from the one DKIM-Signature the clause names
+  // (header.i, header.s and the start of b=, as Gmail writes them; it writes no header.d). Then the sender is filed under Newsletters,
+  // its promotions swept, and on a dead link blocked. Everything else stands alone, live link or dead: a sibling's signature (relaxed
+  // alignment), the parent's own key under an i= of the From domain and a platform's key under a numbered subdomain,
+  // a header with a copied b= prefix, a nested comment or a quoted value naming the From domain, and the rest below.
+  const run = async (id, from, sender, { ar, sigs }, { dead = false } = {}) => {
+    const w = world(); sent = [];
+    const others = { p1: meta("p1", "t2", from, "Saturdays are for big plays", true, ["INBOX", "CATEGORY_PROMOTIONS"]) };
+    routes = [
+      [(u) => gmail(u, "threads/18f3a2b4c5d6e7f8"), () => json(thread([gmsg({ from, ar, sigs, ...(dead ? { lu: `<${LINK}>` } : {}) })]))],   // a dead link alone, no mailto: nothing there
+      [(u) => u.href === LINK, () => dead ? new Response("<html><body><h1>Page not found</h1></body></html>", { status: 404, headers: { "content-type": "text/html" } }) : new Response("", { status: 200 })],
+      [(u) => gmail(u, "messages?"), () => json({ messages: Object.values(others).map((m) => ({ id: m.id, threadId: m.threadId })) })],
+      [(u) => gmail(u, "threads/t") && !u.pathname.endsWith("/trash"), (u) => { const tid = u.pathname.split("/").pop(); const m = Object.values(others).find((x) => x.threadId === tid); return m ? json({ id: tid, messages: [m] }) : json({ error: { message: "nf" } }, 404); }],
+      [(u) => gmail(u, "threads/t") && u.pathname.endsWith("/trash"), () => json({})],
+    ];
+    await w.call("POST", "/api/unsubscribe/job", { id, account: "me@gmail.com", thread: "18f3a2b4c5d6e7f8", sender }); await w.settle();
+    return { j: w.job(id), rule: w.sq.prepare("SELECT category, action FROM sender_rules WHERE pattern = ?").get(sender), ks: w.sq.prepare("SELECT status FROM known_senders WHERE address = ?").get(sender)?.status, trashed: sent.filter((s) => s.path.endsWith("/trash")).length };
+  };
+  // Gmail's stamp and the message's signatures: each signer { d, i, s, b, result } gives a dkim clause and, unless sig is false, its
+  // DKIM-Signature (h= covers both unsubscribe headers, so one-click is allowed when the stamp is Gmail's).
+  const B = ["mrOT7rO/", "fQ0bt2ty", "Qw3rTy12", "ZxCv5678"];
+  const mail = (signers, hf, { more = "", dmarc = "pass", first = "mx.google.com", order = "dkim-first" } = {}) => {
+    const ss = signers.map((x, n) => ({ s: "s" + n, b: B[n], result: "pass", sig: true, ...(typeof x === "string" ? { d: x } : x) }));
+    const dk = ss.map((x) => `dkim=${x.result} header.i=@${x.ai || (x.i || "@" + x.d).split("@").pop()} header.s=${x.s} header.b=${x.b}`).join("; ");
+    const dm = `dmarc=${dmarc} (p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=${hf}`, spf = `spf=pass smtp.mailfrom=bounces@bounce.${ss[0]?.d || "x.example"}`;
+    const ar = `${first}; ` + (order === "dkim-first" ? [dk, spf, dm] : [dm, spf, dk]).filter(Boolean).join("; ") + more;
+    const sigs = ss.filter((x) => x.sig).map((x) => `v=1; a=rsa-sha256; c=relaxed/relaxed; d=${x.sd || x.d};${x.i ? ` i=${x.i};` : ""}\r\n h=${H_BOTH}; s=${x.s};\r\n bh=AbCdEfGh0123456789=; b=${x.b}AAAABBBBCCCC\r\n DDDDEEEE==`);
+    return { ar, sigs };
+  };
+  const FROM = "Shop <news@send.shop.example>", ADDR = "news@send.shop.example", SFROM = "Shop Billing <alerts@billing.shop.example>", SADDR = "alerts@billing.shop.example";
+  const SUB = mail(["send.shop.example", "esp.example"], "shop.example");
+  const unproven = (r) => /not proven/.test(r.j.answer) && !r.rule && r.ks !== "blocked" && r.trashed === 0;
+  const sub = await run("job-sub-1", FROM, ADDR, SUB);
+  check(sub.j.outcome === "accepted" && !/not proven/.test(sub.j.answer) && sub.rule?.category === "newsletters" && sub.trashed === 1, `a subdomain sender, Gmail's pass under its organizational domain and a signature with d= the From domain itself: proven, filed under Newsletters, its promotion swept (${sub.j.outcome}: ${sub.j.answer}; ${JSON.stringify(sub.rule)}; trashed ${sub.trashed})`);
+  const subDead = await run("job-sub-1d", FROM, ADDR, SUB, { dead: true });
+  check(subDead.j.outcome === "nothing_there" && subDead.rule?.action === "block" && subDead.ks === "blocked" && /blocked instead/.test(subDead.j.answer), `… and with a dead link it is blocked (${subDead.j.outcome}: ${subDead.j.answer}; ${JSON.stringify(subDead.rule)} ${subDead.ks})`);
+  const gi = await run("job-sub-gi", FROM, ADDR, mail([{ d: "send.shop.example", i: "news@send.shop.example", ai: "send.shop.example" }], "shop.example"));
+  check(gi.j.outcome === "accepted" && gi.rule?.category === "newsletters", `… and when the signature carries its own i= and Gmail writes header.i as @ and its d= (as for Mailchimp's) (${gi.j.answer})`);
+  const ex = await run("job-sub-ex", FROM, ADDR, mail(["esp.example"], "send.shop.example"));
+  check(ex.j.outcome === "accepted" && ex.rule?.category === "newsletters", `… Gmail's pass for the From domain itself proves it with no signature of its own, as before (${ex.j.answer})`);
+  const qb = await run("job-sub-qb", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("header.b=mrOT7rO/", 'header.b="mrOT7rO/"') }; })());
+  check(qb.j.outcome === "accepted" && qb.rule?.category === "newsletters", `… and with header.b quoted, as Gmail quotes one holding a slash (${qb.j.answer})`);
+  const au = await run("job-sub-au", "Shop <news@mail.shop.com.au>", "news@mail.shop.com.au", mail(["mail.shop.com.au"], "shop.com.au"));
+  check(au.j.outcome === "accepted" && au.rule?.category === "newsletters", `… and under a two-part suffix orgDomain() knows (com.au) (${au.j.answer})`);
+  const EX0 = { ar: "mx.google.com; spf=pass (google.com: domain of bounces@send.shop.example designates 192.0.2.1 as permitted sender) smtp.mailfrom=bounces@send.shop.example; dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=send.shop.example", sigs: [] };
+  const ex0 = await run("job-sub-ex0", FROM, ADDR, EX0), ex0d = await run("job-sub-ex0d", FROM, ADDR, EX0, { dead: true });
+  check(!/not proven/.test(ex0.j.answer) && ex0d.rule?.action === "block" && ex0d.ks === "blocked", `… Gmail's pass for the From domain itself with no dkim clause at all (SPF alignment), as the exact rule always has: with no signature no one-click, and on a dead link blocked (${ex0.j.answer}; ${JSON.stringify(ex0d.rule)} ${ex0d.ks})`);
+  const whole = await run("job-sub-whole", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example", { more: "; dara=pass header.i=@gmail.com" }); return { ...m, ar: m.ar.replace("; spf=pass", "; arc=pass (i=1 spf=pass spfdomain=bounce.send.shop.example dkim=pass dkdomain=send.shop.example dmarc=pass fromdomain=shop.example); spf=pass") }; })());
+  check(whole.j.outcome === "accepted" && whole.rule?.category === "newsletters", `… with Gmail's whole order: dkim, arc, spf, dmarc, dara (${whole.j.answer})`);
+  const deep = await run("job-sub-deep", FROM, ADDR, mail([{ d: "send.shop.example", i: "@x.send.shop.example", ai: "send.shop.example" }], "shop.example"));
+  const deepI = await run("job-sub-deepi", FROM, ADDR, mail([{ d: "send.shop.example", i: "@x.send.shop.example" }], "shop.example"));
+  check(deep.j.outcome === "accepted" && deepI.j.outcome === "accepted", `… a signature with d= the From domain and i= a subdomain of it, header.i written as its d= or as its i= domain (${deep.j.answer}; ${deepI.j.answer})`);
+  const zz = await run("job-sub-zz", "Shop <news@mail.shop.co.zz>", "news@mail.shop.co.zz", mail(["mail.shop.co.zz"], "co.zz"));
+  check(zz.j.outcome === "accepted" && zz.rule?.category === "newsletters", `… under a suffix orgDomain() does not know (co.zz), the From domain's own signature still proves it: the proof is d= the From domain (${zz.j.answer})`);
+  const refusals = [
+    ["a sibling subdomain's signature (relaxed alignment)", SFROM, SADDR, mail(["evil.shop.example"], "shop.example")],
+    ["the parent's own key with i= the From domain", SFROM, SADDR, mail([{ d: "shop.example", i: "@billing.shop.example" }], "shop.example")],
+    ["the parent's own key, written as Gmail writes it (header.i=@ the parent)", SFROM, SADDR, mail([{ d: "shop.example", i: "@billing.shop.example", ai: "shop.example" }], "shop.example")],
+    ["a platform's key as Gmail wrote Mailchimp's (d=mailchimpapp.com, i=…@123456789.mailchimpapp.com, header.i=@mailchimpapp.com)", "Frames <frames@123456789.mailer.example>", "frames@123456789.mailer.example", mail([{ d: "mail.mcsv.example", s: "k2" }, { d: "mailer.example", i: "frames@123456789.mailer.example", ai: "mailer.example", s: "k3" }], "mailer.example")],
+    ["a platform's key with i= a numbered subdomain", "Frames <frames@123456789.mailer.example>", "frames@123456789.mailer.example", mail([{ d: "mailer.example", i: "@123456789.mailer.example" }, "mail.mcsv.example"], "mailer.example")],
+    ["a second header with the passing signature's b= prefix and d= the From domain", SFROM, SADDR, mail(["evil.shop.example", { d: "billing.shop.example", b: B[0], s: "s0", result: "fail" }], "shop.example")],
+    ["a second header with d= the From domain, the passing one's selector and b= prefix, and an i= outside its d= (the passing one's)", SFROM, SADDR, mail(["evil.shop.example", { d: "evil.shop.example", sd: "billing.shop.example", i: "@evil.shop.example", b: B[0], s: "s0", result: "neutral" }], "shop.example")],
+    ["a nested comment naming the From domain", SFROM, SADDR, (() => { const m = mail(["evil.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("dkim=pass header.i=@evil.shop.example", "dkim=pass (see header.i=@billing.shop.example (note)) header.i=@evil.shop.example") }; })()],
+    ["a quoted value naming the From domain", SFROM, SADDR, (() => { const m = mail(["evil.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("header.i=@evil.shop.example", 'header.i="@evil.shop.example header.d=billing.shop.example"') }; })()],
+    ["a passing clause whose signature is not in the message", FROM, ADDR, mail([{ d: "send.shop.example", sig: false }], "shop.example")],
+    ["a pass for another domain", FROM, ADDR, mail(["send.shop.example"], "attacker.example")],
+    ["a pass for a bare suffix (co.uk)", "Shop <news@shop.example.co.uk>", "news@shop.example.co.uk", mail(["shop.example.co.uk"], "co.uk")],
+    ["a pass for a suffix orgDomain() does not know (co.zz), signed by a sibling", "Shop <news@mail.shop.co.zz>", "news@mail.shop.co.zz", mail(["evil.co.zz"], "co.zz")],
+    ["Gmail's header.from (user.github.io) where orgDomain() names github.io, which it does not know as a suffix: the two disagree, so even the From domain's own signature is left unproven, as before the change", "Pages <news@mail.user.github.io>", "news@mail.user.github.io", mail(["mail.user.github.io"], "user.github.io")],
+    ["two headers that both match the passing clause (one signature returned twice)", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, sigs: [m.sigs[0], m.sigs[0]] }; })()],
+    ["two signatures with d= the From domain, one selector and one b= prefix", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, sigs: [m.sigs[0], m.sigs[0].replace("bh=AbCdEfGh", "bh=ZzYyXxWw")] }; })()],
+    ["a passing clause with no header.s", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace(" header.s=s0", "") }; })()],
+    ["a passing clause with no header.i", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace(" header.i=@send.shop.example", "") }; })()],
+    ["a passing clause whose header.b is under six characters", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("header.b=mrOT7rO/", "header.b=mrOT7") }; })()],
+    ["a signature with d= the parent and i= a sibling", SFROM, SADDR, mail([{ d: "shop.example", i: "@evil.shop.example", ai: "evil.shop.example" }], "shop.example")],
+    ["a dkim=pass clause for the From domain after the spf clause, as text in the bounce address would put it, with Gmail's own fail for that header first", SFROM, SADDR, { ar: "mx.google.com; dkim=pass header.i=@evil.shop.example header.s=s0 header.b=mrOT7rO/; dkim=fail header.i=@billing.shop.example header.s=s1 header.b=fQ0bt2ty; spf=pass smtp.mailfrom=x@evil.shop.example; dkim=pass header.i=@billing.shop.example header.s=s1 header.b=fQ0bt2ty; dmarc=pass (p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=shop.example", sigs: [mail(["evil.shop.example"], "shop.example").sigs[0], mail(["x.example", "billing.shop.example"], "shop.example").sigs[1]] }],
+    ["… and with no clause of Gmail's for it", SFROM, SADDR, { ar: "mx.google.com; dkim=pass header.i=@evil.shop.example header.s=s0 header.b=mrOT7rO/; spf=pass smtp.mailfrom=x@evil.shop.example; dkim=pass header.i=@billing.shop.example header.s=s1 header.b=fQ0bt2ty; dmarc=pass (p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=shop.example", sigs: [mail(["evil.shop.example"], "shop.example").sigs[0], mail(["x.example", "billing.shop.example"], "shop.example").sigs[1]] }],
+    ["Gmail's stamp first (a sibling's signature), a second one naming mx.google.com that passes the From domain", SFROM, SADDR, (() => { const g = mail(["evil.shop.example"], "shop.example"), f = mail(["billing.shop.example"], "billing.shop.example"); return { ar: [g.ar, f.ar], sigs: [g.sigs[0]] }; })()],
+    ["a comment in the dmarc clause naming the From domain, header.from another", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("(p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=shop.example", "(p=NONE header.from=send.shop.example) header.from=attacker.example") }; })()],
+    ["a comment left open", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("(p=QUARANTINE sp=QUARANTINE dis=NONE)", "(p=QUARANTINE sp=QUARANTINE dis=NONE") }; })()],
+    ["a quote left open", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("header.b=mrOT7rO/", 'header.b="mrOT7rO/') }; })()],
+    ["a \")\" with no comment open", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("spf=pass", "spf=pass )") }; })()],
+    ["a clause spelled \"dkim = pass\"", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("dkim=pass", "dkim = pass") }; })()],
+    ["the From domain's signature in a dkim clause after the dmarc one (Gmail writes its dkim clauses first)", FROM, ADDR, mail(["send.shop.example"], "shop.example", { order: "dmarc-first" })],
+    ["two dmarc verdicts in the stamp", FROM, ADDR, mail(["send.shop.example"], "shop.example", { more: "; dmarc=pass header.from=shop.example" })],
+    ["dmarc=fail with the From domain's own signature", FROM, ADDR, mail(["send.shop.example"], "shop.example", { dmarc: "fail" })],
+    ["a stamp that is not Gmail's first", FROM, ADDR, mail(["send.shop.example"], "shop.example", { first: "mx.attacker.example" })],
+    // A sender's text breaking out of Gmail's comments to add a dmarc clause, where the From domain publishes no DMARC record and Gmail
+    // writes none of its own (201 of 896 stamps have none): through the bounce address as a quoted local part, the same printed without
+    // its quotes in the comment, and through the arc comment.
+    ["a bounce address closing Gmail's spf comment to add a dmarc pass for the From domain", FROM, ADDR, { ar: 'mx.google.com; dkim=pass header.i=@esp.example header.s=s0 header.b=mrOT7rO/; spf=pass (google.com: domain of "a) ; dmarc=pass header.from=send.shop.example; x=y (z"@evil.example designates 192.0.2.1 as permitted sender) smtp.mailfrom="a) ; dmarc=pass header.from=send.shop.example; x=y (z"@evil.example', sigs: [] }],
+    ["… the same printed without its quotes in the comment", FROM, ADDR, { ar: 'mx.google.com; dkim=pass header.i=@esp.example header.s=s0 header.b=mrOT7rO/; spf=pass (google.com: domain of a) ; dmarc=pass header.from=send.shop.example; x=y (z@evil.example designates 192.0.2.1 as permitted sender) smtp.mailfrom="a) ; dmarc=pass header.from=send.shop.example; x=y (z@evil.example"', sigs: [] }],
+    ["… and through the arc comment, the clause landing before spf", FROM, ADDR, { ar: "mx.google.com; dkim=pass header.i=@esp.example header.s=s0 header.b=mrOT7rO/; arc=pass (i=1 spf=pass spfdomain=x.example); dmarc=pass header.from=send.shop.example; y=z (w dkim=pass dkdomain=x.example); spf=pass smtp.mailfrom=bounces@x.example", sigs: [] }],
+    ["a comment holding a backslash (Gmail writes none)", FROM, ADDR, (() => { const m = mail(["send.shop.example"], "shop.example"); return { ...m, ar: m.ar.replace("(p=QUARANTINE sp=QUARANTINE dis=NONE)", "(p=QUARANTINE \\(x\\) dis=NONE)") }; })()],
+    ["a header with d= the From domain, the passing clause's selector and b= prefix, beside the parent's signature whose i= is not the clause's header.i", SFROM, SADDR, mail([{ d: "shop.example", i: "@news.shop.example", ai: "shop.example" }, { d: "billing.shop.example", i: "@billing.shop.example", s: "s0", b: B[0], result: "fail" }], "shop.example")],
+    ["a pass with no signature at all", FROM, ADDR, { ar: "mx.google.com; spf=pass smtp.mailfrom=bounces@send.shop.example; dmarc=pass (p=NONE) header.from=shop.example", sigs: [] }],
+  ];
+  let n = 0;
+  for (const [why, from, addr, m] of refusals) {
+    const live = await run(`job-sub-r${n}`, from, addr, m), dead = await run(`job-sub-r${n}d`, from, addr, m, { dead: true }); n++;
+    check(unproven(live) && dead.j.outcome === "nothing_there" && unproven(dead), `${why} proves nothing: with a live link not filed or swept, with a dead one not blocked (${live.j.outcome}: ${live.j.answer}; ${dead.j.outcome}: ${JSON.stringify(dead.rule)} ${dead.ks})`);
+  }
 }
 { // ---- 6. a spoofed one-click with no DKIM coverage: never POSTed; the page is read instead, and it needs the user ----
   const w = world(); sent = [];
@@ -322,6 +427,21 @@ const meta = (id, threadId, from, subject, lu, labels) => ({ id, threadId, label
   await w2.call("POST", "/api/unsubscribe/job", { id: "job-hub-2", account: "hub", thread: T(1), sender: "news@shop.example" }); await w2.settle();
   const j2 = w2.job("job-hub-2");
   check(!sent.some((s) => s.url === LINK && s.method === "POST") && j2.outcome === "confirmed", `not Cloudflare's stamp: no POST; the page, which says it is done, is read instead (${j2.outcome}: ${j2.answer})`);
+}
+{ // ---- 9a. hub mail keeps the exact test: Cloudflare writes header.from as the From's own domain, so a stamp whose pass
+  // names only the parent proves nothing there, even with the From domain's own signature: the unsubscribe stands alone.
+  const w = world(); sent = [];
+  const T = (n) => `00000000-0000-4000-8000-00000000000${n}`;
+  const AR = "mx.cloudflare.net; dkim=pass header.d=send.shop.example header.s=k1 header.b=Qw3rTy12; dmarc=pass header.from=shop.example";
+  await w.store.put("raw/p.eml", ["Authentication-Results: " + AR, "From: Shop <news@send.shop.example>", "Subject: Winter sale", "", "body"].join("\r\n"));
+  const ins = w.sq.prepare("INSERT INTO threads (id, state) VALUES (?, 'inbox')"), msg = w.sq.prepare("INSERT INTO messages (id, thread_id, direction, identity, from_addr, subject, list_unsubscribe, list_unsubscribe_post, raw_key, ingest_source, auth_results, created_at) VALUES (?, ?, 'in', 'sam@domain2.example', ?, ?, ?, ?, ?, 'cloudflare', ?, ?)");
+  ins.run(T(1)); ins.run(T(2));
+  msg.run("m1", T(1), "news@send.shop.example", "Winter sale", `<${LINK}>`, "List-Unsubscribe=One-Click", "raw/p.eml", AR, "2026-10-20T00:00:00.000Z");
+  msg.run("m2", T(2), "news@send.shop.example", "Buy 5, get 5", `<${LINK}>`, "List-Unsubscribe=One-Click", null, AR, "2026-10-19T00:00:00.000Z");
+  routes = [[(u) => u.href === LINK, () => new Response("<html><body><h1>Page not found</h1></body></html>", { status: 404, headers: { "content-type": "text/html" } })], [(u) => gmail(u, "messages?"), () => json({})]];
+  await w.call("POST", "/api/unsubscribe/job", { id: "job-hub-p", account: "hub", thread: T(1), sender: "news@send.shop.example" }); await w.settle();
+  const j = w.job("job-hub-p"), rule = w.sq.prepare("SELECT action, category FROM sender_rules WHERE pattern = 'news@send.shop.example'").get(), st = w.sq.prepare("SELECT state FROM threads WHERE id = ?").get(T(2))?.state;
+  check(/not proven/.test(j.answer || "") && !rule && st === "inbox", `hub mail: a pass that names only the parent proves nothing there; no block, no filing, the other mail stays (${j.outcome}: ${j.answer}; ${JSON.stringify(rule)}; ${st})`);
 }
 { // ---- 10. what the route refuses ----
   const w = world();

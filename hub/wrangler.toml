@@ -10,7 +10,7 @@ preview_urls = false
 routes = [{ pattern = "mail.yourdomain.example", custom_domain = true }]
 
 # The Worker still inlines the dynamic shell (app.html, the client JS, sw.js, the manifest) because those carry the build version or
-# need the session check. Everything immutable moved to./public and is served as a static asset, so no Data rule is needed any more.
+# need the session check. Everything immutable moved to ./public and is served as a static asset, so no Data rule is needed any more.
 [[rules]]
 type = "Text"
 globs = ["**/*.html", "**/client/*.js", "**/client/*.webmanifest"]
@@ -58,15 +58,24 @@ GMAIL_MIRROR = "on"
 # IMAP accounts synced by the Worker. The password is the named secret (wrangler secret put WORK_IMAP_PASSWORD).
 IMAP_ACCOUNTS = '[{"email":"sam@employer.example","label":"Work co","host":"mail.employer.example","port":993,"user":"sam@employer.example","secret":"WORK_IMAP_PASSWORD","smtp_host":"mail.employer.example","smtp_port":465}]'
 FORWARD_TO = "you@gmail.example"
+# Nothing else: no send, forward, Gmail tokens, settings or other addresses (agentApi in src/index.js, test/agenttoken.mjs).
+AGENT_DOMAINS = "domain7.example"
 # The Gmail safety copy of domain mail: "off" since 2026-10-09, after the failure test passed.
 # With it off, only a "forward" rule (USPTO) and the emergency copy after a storage failure reach FORWARD_TO. Undo: "on" and deploy.
 GMAIL_COPY = "off"
 # Onboarded-domain authority (Email Sending + Routing). Adding a domain = onboard in Cloudflare + add it here + deploy.
-DOMAINS = "domain2.example,yourdomain.example,domain5.example,zone.test,zone.example,domain6.example,domain7.example"
-# Letterhead per From domain: a send from an address on a listed domain goes out with its HTML wrapped in this frame
-# (name, logo, accent colour, site, footer line); a reply quotes the mail it answers. "Letterhead" off in the composer, or `mail send
-# --plain`, sends it bare. Domains not listed are untouched. domain7.example: the Brandseven admin-inbox frame, moved here.
-BRANDS = '{"domain7.example":{"name":"Brandseven","logo":"https://domain7.example/assets/logo_sticker_email.png","color":"#f97316","site":"https://domain7.example","footer":"Have more questions? Just reply to this email."}}'
+DOMAINS = "domain2.example,yourdomain.example,domain5.example,zone.test,zone.example,domain6.example,domain7.example,domain8.example,domain9.example"
+# The broker token (BROKER_TOKEN, a secret): the domains whose x- addresses the data-broker letter tool sends from and
+# reads, each also in DOMAINS (locks exist only there), and the most letters it may send in 24 hours. Nothing else: brokerApi in src/index.js.
+BROKER_DOMAINS = "domain9.example"
+BROKER_SEND_CAP = "1000"
+# Letterhead per From domain: a send from an address on a listed domain goes out
+# with its HTML wrapped in this frame (name and logo; the text as written, no sign-off added); a reply quotes the mail it answers. "Letterhead" off in the composer, or `mail send --plain`, sends it bare. Domains not
+# listed are untouched. domain7.example: the letter Brandseven's own emails use. domain8.example: the
+# same letter with the site's own logo in its corner, and "default": "off": its mail goes bare unless a send
+# asks for the letter (the app's Letterhead box, unticked to start; `mail send --letterhead`). Other keys a brand may set:
+# brandTheme in src/index.js.
+BRANDS = '{"domain7.example":{"name":"Brandseven","logo":"https://domain7.example/assets/logo_sticker_email.png"},"domain8.example":{"name":"brandeight","logo":"https://mail.yourdomain.example/brand/brandeight-logo.png","logoWidth":62,"logoHeight":50,"default":"off"}}'
 # Google sign-in: only these Google accounts may sign in (comma-separated). Secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET.
 ALLOWED_GOOGLE_EMAIL = "you@gmail.example"
 # Set UI_PASSWORD_DISABLED = "1" once Google sign-in works, to retire the password form.
@@ -77,9 +86,9 @@ UI_PASSWORD_DISABLED = "1"
 # in production, unverified, scope gmail.modify, redirect https://mail.yourdomain.example/auth/gmail/callback) and GMAIL_TOKEN_KEY
 # (32 random bytes base64; encrypts the stored refresh tokens: losing it means reconnecting every account).
 
-# Immutable client files (the SQLite engine, the search worker, the icons) are served as Workers Static Assets from./public.
-# Cloudflare: "Requests to static assets are free and unlimited... There is no additional cost for storing Assets", so these stop
+# Immutable client files (the SQLite engine, the search worker, the icons) are served as Workers Static Assets from ./public.
+# Cloudflare: "Requests to static assets are free and unlimited ... There is no additional cost for storing Assets", so these stop
 # counting against the 100,000 requests/day limit, and 1.5 MB leaves the Worker script. The dynamic shell (/, /app.js, /sw.js) is
-# unaffected: a request only becomes an asset when it matches a file in./public, and none of those names collide.
+# unaffected: a request only becomes an asset when it matches a file in ./public, and none of those names collide.
 [assets]
 directory = "./public"

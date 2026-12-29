@@ -10,8 +10,8 @@ function dropTagBlocks(s, names) {
 }
 // The words of a mail's HTML as the search index keeps them, and as a search's preview line shows them. The tags went
 // but their entities stayed and its comments' contents were read as words: a newsletter built for Outlook opens with
-// <!--[if mso]>... <o:PixelsPerInch>96</o:PixelsPerInch>... <![endif]--> and <!--<![endif]-->, which a search for it previewed as
-// "&lt;!-- 96 &lt;!-- Join us at...". The page has dropped the comments already (tagSafeMsg); what is left is decoded.
+// <!--[if mso]> ... <o:PixelsPerInch>96</o:PixelsPerInch> ... <![endif]--> and <!--<![endif]-->, which a search for it previewed as
+// "&lt;!-- 96 &lt;!-- Join us at ...". The page has dropped the comments already (tagSafeMsg); what is left is decoded.
 const INDEX_ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 const indexText = (html) => dropTagBlocks(html || "", "style|script|head|title").replace(/<[^<>]+>/g, " ")
   .replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,6});/gi, (m0, e) => { if (e[0] !== "#") return INDEX_ENT[e.toLowerCase()] ?? m0; const n = /^#x/i.test(e) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m0; });

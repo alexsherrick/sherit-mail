@@ -22,7 +22,7 @@ const statements = (sql) => { const out = []; let buf = "";
   const t = buf.trim(); if (t && t !== ";") out.push(t); return out; };
 const sq = new DatabaseSync(":memory:");
 for (const f of readdirSync(HUB + "migrations").sort()) {
-  // inline "--..." comments go too: 0005's carry semicolons, which the statement split would otherwise cut through
+  // inline "-- .." comments go too: 0005's carry semicolons, which the statement split would otherwise cut through
   const sql = readFileSync(HUB + "migrations/" + f, "utf8").split("\n").filter((l) => !l.trim().startsWith("--")).map((l) => l.replace(/\s--\s.*$/, "")).join("\n");
   for (const stmt of statements(sql)) { try { sq.exec(stmt); } catch (_) {} }
 }

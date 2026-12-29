@@ -261,13 +261,14 @@ async function bareAndTyped(src, tag) {
 {
   const { s, urls, r, opens } = await bareAndTyped(SRC, "b");
   check(urls.includes(TOK) && !urls.some((u) => /\?alt$/.test(u)), `a bare src is read to its end, token and all (${urls.filter((u) => /tok/.test(u)).join(", ")})`);
-  check(r.stored === 3 && r.failed === 1, `arrival keeps the tokened picture and the two mislabelled PNGs, and fails the SVG (${JSON.stringify(r)})`);
+  check(r.stored === 4 && r.failed === 0, `arrival keeps the tokened picture, the two mislabelled PNGs and the SVG (${JSON.stringify(r)})`);
   check(opens.tok.status === 200 && opens.tok.source === "r2" && opens.tok.asked === 0, `the tokened picture opens from R2 (${JSON.stringify(opens.tok)})`);
   check([opens.mis, opens.undef].every((o) => o.status === 200 && o.source === "r2" && o.asked === 0), `so do the PNGs served as form data and as "undefined" (${JSON.stringify([opens.mis, opens.undef])})`);
   const kept = [...s.r2.values()].filter((x) => x.buf.byteLength === 1500 || x.buf.byteLength === 1600);
   check(kept.length === 2 && kept.every((x) => x.ct === "image/png"), `and they are kept as image/png, what their bytes are (${kept.map((x) => x.ct)})`);
   const sv = s.row("/icon.svg");
-  check(sv && sv.state === "dead" && sv.note === "not an image" && opens.svg.source === "withheld" && opens.svg.asked === 0, `an SVG is still not an image: given up, withheld (${sv && [sv.state, sv.note]}, ${opens.svg.source})`);
+  // An SVG is a picture now (it was "not an image"): kept at arrival, opened from R2, the sender not asked.
+  check(!sv && opens.svg.status === 200 && opens.svg.source === "r2" && opens.svg.asked === 0, `a safe SVG is kept at arrival and opens from R2 (${sv && [sv.state, sv.note]}, ${JSON.stringify(opens.svg)})`);
 }
 if (gitHas("f9eaedd")) {
   const OLD = execSync("git show f9eaedd:hub/src/index.js", { cwd: HUB, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });

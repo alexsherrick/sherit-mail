@@ -82,7 +82,7 @@ with sync_playwright() as pw:
         two = page.evaluate("""async ([from]) => { window.__rows = []; window.__mock.calls.length = 0; let n = 0; const real = window.fetch;
           window.fetch = (u, o) => { if (/\\/api\\/drops$/.test(String(u)) && ++n === 2) return Promise.resolve({ ok: false, status: 507, json: async () => ({ error: 'full' }), text: async () => '', headers: new Map() }); return real(u, o); };
           window.mh.openCompose(); await new Promise((r) => setTimeout(r, 200)); const f = document.querySelector('#cfrom'); f.value = from; f.dispatchEvent(new Event('change'));
-          document.querySelector('#cto').value = 'pat@friend.example'; document.querySelector('#ctext').value = 'Two videos.';
+          document.querySelector('#cto').value = 'pat@friend.example'; document.querySelector('#csub').value = 'Videos'; document.querySelector('#ctext').value = 'Two videos.';
           const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(6291456)], 'a.mov', { type: 'video/quicktime' })); dt.items.add(new File([new Uint8Array(6291456)], 'b.mov', { type: 'video/quicktime' }));
           const inp = document.querySelector('#cfiles'); inp.files = dt.files; inp.dispatchEvent(new Event('change')); document.querySelector('#csend').click(); await new Promise((r) => setTimeout(r, 1800));
           window.fetch = real; return { sent: !!window.__rows.find((x) => x.op === 'send'), del: window.__mock.calls.filter((c) => /^DELETE \\/api\\/drops\\//.test(c)).length }; }""", [hub_from])
@@ -97,7 +97,7 @@ with sync_playwright() as pw:
         # a send declined at "may already have gone out" takes its uploaded files away again
         page.evaluate("() => { window.mh.state.maybeSent = { at: Date.now() }; }")
         dc = page.evaluate("""async ([from]) => { window.__rows = []; window.__mock.calls.length = 0; window.mh.openCompose(); await new Promise((r) => setTimeout(r, 200));
-          const f = document.querySelector('#cfrom'); f.value = from; f.dispatchEvent(new Event('change')); document.querySelector('#cto').value = 'pat@friend.example'; document.querySelector('#ctext').value = 'The video.';
+          const f = document.querySelector('#cfrom'); f.value = from; f.dispatchEvent(new Event('change')); document.querySelector('#cto').value = 'pat@friend.example'; document.querySelector('#csub').value = 'Video'; document.querySelector('#ctext').value = 'The video.';
           const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(6291456)], 'walk.mov', { type: 'video/quicktime' })); const inp = document.querySelector('#cfiles'); inp.files = dt.files; inp.dispatchEvent(new Event('change'));
           document.querySelector('#csend').click(); for (let i = 0; i < 40 && !/may already have gone out/.test(document.querySelector('#ask').textContent || ''); i++) await new Promise((r) => setTimeout(r, 100));
           const asked = document.querySelector('#ask').textContent; document.querySelector('#ask .btns button').click(); await new Promise((r) => setTimeout(r, 800));

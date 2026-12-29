@@ -1,5 +1,5 @@
 // swift-tools-version:5.10
-// Sherit Mail for macOS: a native shell around the web client at mail.yourdomain.example. Build with./build.sh.
+// Sherit Mail for macOS: a native shell around the web client at mail.yourdomain.example. Build with ./build.sh.
 import PackageDescription
 
 let package = Package(

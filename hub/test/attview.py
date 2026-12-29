@@ -3,7 +3,7 @@
 Nothing opens by itself: a file could carry a virus, and Gmail does the same. Covered here, in
 WebKit (the Mac app) and Chromium, with real bytes:
 - a PNG, a PDF (pdf.js, canvas only) and a text file preview; a text file full of markup stays text;
-- a file whose name says.png but whose bytes do not is not previewed;
+- a file whose name says .png but whose bytes do not is not previewed;
 - programs and scripts are held behind a warning: no preview, no fetch, Download only through "Download anyway";
 - archives and SVG get no preview and no fetch, with a note;
 - Download is a separate action that hands the app or browser a download (never opens anything);

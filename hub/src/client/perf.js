@@ -6,9 +6,10 @@ const perf = (() => {
   const buckets = ["fast", "ok", "slow", "terrible"];
   const stats = {};                    // name -> { n, fast, ok, slow, terrible, samples: [] (last 200) }
   let lastInput = 0;                   // timeStamp of the most recent user input (capture phase)
+  let lastKind = "";                   // and its event type
   const net = { calls: 0, lists: 0, gets: 0, history: 0, bytes: 0, byKind: {} };
   const boot = { t0: performance.timeOrigin ? 0 : 0, firstPaint: null, storeReady: null, networkDone: null, cached: null };
-  for (const ev of ["pointerdown", "keydown", "touchstart", "click"]) addEventListener(ev, (e) => { if (e.isTrusted) lastInput = e.timeStamp; }, { capture: true, passive: true });
+  for (const ev of ["pointerdown", "keydown", "touchstart", "click"]) addEventListener(ev, (e) => { if (e.isTrusted) { lastInput = e.timeStamp; lastKind = e.type; } }, { capture: true, passive: true });
   function record(name, ms) {
     if (document.hidden) return;
     const s = stats[name] ||= { n: 0, fast: 0, ok: 0, slow: 0, terrible: 0, samples: [] };
@@ -82,5 +83,9 @@ const perf = (() => {
   let loaded = null;   // load runs once, and only from an open store (idb.req answers undefined before it opens)
   function load() { if (!loaded && (typeof idb === "undefined" || !idb.db)) return Promise.resolve(); return (loaded ||= (async () => { try { const m = typeof idb !== "undefined" && idb.meta ? await idb.meta("perf") : null; if (m?.stats && m.version === build()) for (const [k, v] of Object.entries(m.stats)) if (!stats[k]) stats[k] = v; if (Array.isArray(m?.starts)) starts = m.starts.filter((s) => s && s.at !== START).slice(-19); } catch (_) {} })()); }
   function reset() { for (const k of Object.keys(stats)) delete stats[k]; save(); }
-  return { measure, record, report, netCall, resetNet, boot, stats, net, save, load, reset, hubSync, get lastInput() { return lastInput; } };
+  return { measure, record, report, netCall, resetNet, boot, stats, net, save, load, reset, hubSync, get lastInput() { return lastInput; },
+    // A tap ends in a click and a key is one event, so the time from them is a wait. A swipe or a long press ends with no click: its last
+    // input is the finger landing, and the time from there is the gesture itself and its slide-off, not a wait (the
+    // phone's bulk Trash read 937 ms of "input wait" for ~23 ms of work, every one of them an Unsubscribe swipe).
+    get lastTap() { return lastKind === "click" || lastKind === "keydown" ? lastInput : 0; } };
 })();

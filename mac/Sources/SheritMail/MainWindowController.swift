@@ -41,7 +41,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         #endif
         webView.allowsBackForwardNavigationGestures = false
 
-        // A real title bar above the page, not content running under it. With.fullSizeContentView the web view covered the
+        // A real title bar above the page, not content running under it. With .fullSizeContentView the web view covered the
         // title bar, so the window could not be dragged (WKWebView takes every mouse-down; it has no app-region:drag) and the
         // traffic lights sat on top of the app's own header . The bar is painted in the page's own
         // background colour (app.html --bg, light and dark) so it reads as part of the app rather than a grey strip.
@@ -64,6 +64,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         ucc.add(BadgeBridge(self), name: "badge")
         ucc.add(RevealBridge(self), name: "reveal")
+        ucc.add(PrintBridge(self), name: "print")
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.load(URLRequest(url: HUB))
@@ -156,6 +157,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: helpers
 
     fileprivate func badge(_ n: Int) { onBadge?(n) }
+    fileprivate func printDocument(_ html: String, title: String) { HTMLPrinter(html: html, base: HUB, title: title, window: window).start() }
     private func jsString(_ s: String) -> String {
         let d = try! JSONSerialization.data(withJSONObject: [s]); let a = String(data: d, encoding: .utf8)!
         return String(a.dropFirst().dropLast())
@@ -301,6 +303,19 @@ private final class RevealBridge: NSObject, WKScriptMessageHandler {
         let o = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, o.protocol == HUB.scheme, o.host == HUB.host, o.port == (HUB.port ?? 0), let handle = message.body as? String else { return }
         DispatchQueue.main.async { self.owner?.reveal(handle) }
+    }
+}
+
+/// Print: the page's print document, printed by HTMLPrinter (Printer.swift). Only the hub's own top-level page may ask.
+private final class PrintBridge: NSObject, WKScriptMessageHandler {
+    weak var owner: MainWindowController?
+    init(_ o: MainWindowController) { owner = o }
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        let o = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame, o.protocol == HUB.scheme, o.host == HUB.host, o.port == (HUB.port ?? 0),
+              let body = message.body as? [String: Any], let html = body["html"] as? String, html.utf8.count <= 32 << 20 else { return }
+        let title = String(((body["title"] as? String) ?? "Mail").prefix(120))
+        DispatchQueue.main.async { self.owner?.printDocument(html, title: title) }
     }
 }
 

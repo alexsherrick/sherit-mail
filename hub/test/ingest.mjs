@@ -17,7 +17,7 @@ const HUB = new URL("../", import.meta.url).pathname;
 const fails = [];
 const check = (c, m) => { console.log((c ? "ok   " : "FAIL ") + m); if (!c) fails.push(m); };
 
-const statements = (sql) => { // keep trigger bodies whole: "BEGIN...; END;" is ONE statement
+const statements = (sql) => { // keep trigger bodies whole: "BEGIN ...; END;" is ONE statement
   const out = []; let buf = "";
   for (const part of sql.split(";")) {
     buf += part + ";";
@@ -111,7 +111,7 @@ async function strictRaw(m) {
   const fromField = (head.match(/^From:[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/mi) || [""])[0];
   const from = (fromField.match(/<([^>]+)>/) || [])[1] || (fromField.match(/^From:\s*(\S+@\S+)/i) || [])[1];
   if (!from || from.toLowerCase() !== String(m.__from).toLowerCase()) throw new Error("From: header does not match mail from");
-  //...and its header allowlist (developers.cloudflare.com/email-service/reference/headers, read 2026-10-09): one platform-controlled or
+  // ..and its header allowlist (developers.cloudflare.com/email-service/reference/headers, read 2026-10-09): one platform-controlled or
   // unlisted header fails the whole send, "invalid headers set" in production. Date, Message-ID, MIME-Version and Content-Type are let
   // through because the hub's own raw sends (mimetext) carry them and are delivered.
   const OK = /^(from|to|cc|subject|reply-to|date|message-id|mime-version|content-type|content-transfer-encoding|in-reply-to|references|thread-index|thread-topic|list-[a-z-]+|precedence|auto-submitted|content-language|keywords|comments|importance|priority|sensitivity|organization|require-recipient-valid-since|expires|reply-by|archived-at|x-[a-z0-9_-]+)$/i;
@@ -167,7 +167,7 @@ const rows = (sq, q) => { try { return sq.prepare(q).all(); } catch (e) { throw 
   check(rejects.length === 0,
     "and it is NOT rejected — setReject is a PERMANENT bounce, so rejecting here would destroy mail we are holding");
 
-  //...and once D1 comes back the message must actually APPEAR. Accepting mail we could not index is only honest because
+  // ..and once D1 comes back the message must actually APPEAR. Accepting mail we could not index is only honest because
   // this replay works, so it is checked, not assumed. Note pending_ingest is empty here: the outage was total, so even
   // the note saying a projection was owed could not be written. That is exactly what the daily sweep is under it for.
   state.d1Down = false;
@@ -478,7 +478,7 @@ async function firstCalls({ fwdDown, declaredExtra }) {
   check(ev.length >= 1, "it is recorded as a duplicate, not as a failure");
 }
 
-// ---------- 15b....but an orphan with NO recoverable recipient must stay queued, not become a row nobody can find ----------
+// ---------- 15b. ...but an orphan with NO recoverable recipient must stay queued, not become a row nobody can find ----------
 // The fix above removes the collision that used to stop this case by accident. identity '' is outside the partial
 // unique index, so a bogus row would be invisible to every later dedupe AND filed under no account.
 {
@@ -569,7 +569,7 @@ async function firstCalls({ fwdDown, declaredExtra }) {
   await deliver({ sq, store, state, trace, msgid: "shared@e.ticketco.example" });
   check(rows(sq, "SELECT id FROM messages WHERE direction='in'").length === 1,
     "inbound mail carrying a purged OUTBOUND Message-ID is still delivered");
-  //...while a purged INBOUND one stays gone
+  // ..while a purged INBOUND one stays gone
   sq.exec(`INSERT INTO purged_keys (raw_key, message_id, identity, direction, reason, at)
            VALUES ('purged:in-1', '<gone@e.ticketco.example>', 'sam@domain2.example', 'in', 'purged', '2026-09-20T00:00:00.000Z')`);
   await deliver({ sq, store, state, trace, msgid: "gone@e.ticketco.example" });
@@ -739,7 +739,7 @@ async function firstCalls({ fwdDown, declaredExtra }) {
   check(ao.status === 200, `a new message that is only an attachment is sent (${ao.status} ${(await ao.clone().json().catch(() => ({}))).error || ""})`);
 
   // A sent file is kept as itself. Its row pointed at the send's JSON summary, so opening it downloaded that summary
-  // under the file's name, and its size was the base64 formula applied to bytes already decoded: a 351,220-byte.docx read 263,415.
+  // under the file's name, and its size was the base64 formula applied to bytes already decoded: a 351,220-byte .docx read 263,415.
   {
     const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     const bin = Uint8Array.from({ length: 4099 }, (_, i) => (i * 37 + 11) & 255);   // every byte value, and not a multiple of 3

@@ -7,9 +7,9 @@
 // host and R2 in memory:
 //  1. what a mail's fonts need: its linked and imported stylesheets (not one inside an Outlook-only comment), its own faces;
 //  2. the arrival keeps the faces the mail can use, one file each (the first format the browser takes), and nothing else: not another
-//  family, not the cyrillic subset of a Latin mail, not the.eot or.woff behind the woff2, not a Typekit-style kit's usage ping;
+//  family, not the cyrillic subset of a Latin mail, not the .eot or .woff behind the woff2, not a Typekit-style kit's usage ping;
 //  a stylesheet is kept as those faces alone, absolute and with font-display: fallback; one that only imports another is read one
-//  level down; a font is a font by its bytes (an HTML page at a.woff2 is given up); fonts are not pictures (no size, no shrink row)
+//  level down; a font is a font by its bytes (an HTML page at a .woff2 is given up); fonts are not pictures (no size, no shrink row)
 //  but keep the 90-day row; a font row given up as "not an image" before this is fetched as a font now;
 //  3. GET /api/fontcss answers the kept stylesheet with each font made an /api/img address carrying the key and the day, and nothing
 //  for one not kept; /api/img answers a font a year and never answers a stylesheet; both need the image key, and so does a font or

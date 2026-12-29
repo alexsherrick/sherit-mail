@@ -181,6 +181,9 @@ try {
       dump: g.put(["SPAM"], { from: "StubHub <promo@stubhub.com>", subject: "Deals", plain: "Cheap seats for every show this weekend, while they last", ar: GPASS }),
       spoof: g.put(["SPAM"], { from: "StubHub <promo@stubhub.com>", subject: "SXSW badge", plain: "Your SXSW badge is waiting", ar: "mx.google.com; spf=pass (google.com: domain of x@evil.example designates 1.2.3.4 as permitted sender) smtp.mailfrom=x@evil.example; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=stubhub.com" }),
       scam: g.put(["SPAM"], { from: '"Lowe\'s-Rewards" <XqWzRbVM@spam.example>', subject: "sam.owner.sxsw, Claim Your Free Kobalt Tool Set", plain: "SXSW winners" }),
+      // A ruled domain with no DMARC record gets no dmarc clause from Gmail; a bounce address printed bare in its spf comment closes the
+      // comment and adds the only one. Read by the strict parser, the stamp is unreadable, so it proves nothing.
+      forged: g.put(["SPAM"], { from: "Zine <hello@zine.example>", subject: "SXSW pass", plain: "Your SXSW pass is ready", ar: 'mx.google.com; dkim=pass header.i=@evil.example header.s=s0 header.b=mrOT7rO/; spf=pass (google.com: domain of a) ; dmarc=pass header.from=zine.example; x=y (z@evil.example designates 192.0.2.1 as permitted sender) smtp.mailfrom="a) ; dmarc=pass header.from=zine.example; x=y (z@evil.example"' }),
     };
     const r = await t.poll("priority");   // "Priority only": nothing here would notify but what a rule kept or moved out of spam
     check(decision(ids.keep) === "kept" && !g.trashed.includes(ids.keep), `a mail that mentions SXSW stays (${decision(ids.keep)})`);
@@ -194,6 +197,7 @@ try {
     check(decision(spam.dump) === "dropped" && g.trashed.includes(spam.dump), `spam from a rule's sender that does not goes to the trash (${decision(spam.dump)})`);
     check(decision(spam.scam) === null && g.msgs.get(spam.scam).labelIds.includes("SPAM") && !g.modified.some((x) => x.id === spam.scam), "spam from anyone else stays in Spam, whatever it says");
     check(decision(spam.spoof) === null && g.msgs.get(spam.spoof).labelIds.includes("SPAM") && !g.modified.some((x) => x.id === spam.spoof), "spam that only says it is from a rule's sender (no DMARC pass) stays in Spam, though it mentions SXSW");
+    check(decision(spam.forged) === null && g.msgs.get(spam.forged).labelIds.includes("SPAM") && !g.modified.some((x) => x.id === spam.forged) && !g.trashed.includes(spam.forged) && sq.prepare("SELECT COUNT(*) n FROM events WHERE kind = 'mention_spam_unproven' AND message_id = ?").get(spam.forged).n === 1, "spam whose only dmarc pass a bounce address added through Gmail's spf comment stays in Spam, logged as unproven, though it mentions SXSW");
     check(r?.dropped === 2 && !("spam" in (r.mirror || {})), `the poll reports what it deleted (${JSON.stringify({ dropped: r?.dropped, new: r?.new })})`);
     const rule = sq.prepare("SELECT kept, dropped FROM mention_rules WHERE pattern = '*@uber.com'").get();
     check(rule?.dropped === 1 && rule?.kept === 0, `each rule counts what it did (${JSON.stringify(rule)})`);

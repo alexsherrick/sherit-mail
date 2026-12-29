@@ -140,5 +140,16 @@ const sha = (s) => createHash("sha256").update(s).digest("hex");
   while (pages < 6) { const r = (await call("GET", url)).body; pages++; full ||= r.full; for (const x of r.drafts) seen.add(x.id); last = r; if (!r.more) break; url = `/api/drafts?since=${r.cursor}${full ? "&full=1" : ""}`; }
   check(seen.size === 600 && pages === 2 && last.more === false && last.cursor === 600, `a device older than the prune floor reads all 600 live drafts in 2 pages, the second not repeating the first (${seen.size} seen, ${pages} pages, cursor ${last.cursor})`);
 }
+{ // a long draft: sealToken turned its ciphertext into base64 with String.fromCharCode(...bytes), and V8 refuses that past
+  // about 110,000 arguments, so every draft over about 110 KB failed to save ("Maximum call stack size exceeded"). Near the 1 MB cap, with
+  // text outside ASCII, it saves, and comes back the same.
+  const L = "aaaaaaaa-1111-4111-8111-0000000000c1";
+  const text = ("Long reply, quoted thread below — naïve café ✓\n> " + "x".repeat(70) + "\n").repeat(7800);
+  const p = await call("PUT", `/api/drafts/${L}`, { base_rev: 0, ...draft(text) });
+  check(p.status === 200 && p.body.rev === 1, `a ${(JSON.stringify(draft(text).content).length / 1e6).toFixed(2)} MB draft saves (${p.status} ${JSON.stringify(p.body).slice(0, 120)})`);
+  const d = ((await call("GET", `/api/drafts?since=${p.body.seq - 1}`)).body.drafts || []).find((x) => x.id === L);
+  check(d?.content?.text === text, `and comes back the same (${d?.content?.text?.length ?? "missing"} of ${text.length} characters)`);
+  await call("DELETE", `/api/drafts/${L}?rev=1`);
+}
 if (fails.length) { console.log(`\n${fails.length} FAILED`); process.exit(1); }
 console.log("\nall drafts checks passed");

@@ -23,7 +23,7 @@ const MID = "dddddddd-0000-4000-8000-000000000002";
 const MSGID = "<202609181610.000000000000000@e.ticketco.example>"; // and a Message-ID of the same shape
 
 // ---------- real migrations into real SQLite ----------
-// Split on ";" but keep a trigger body whole: "BEGIN INSERT...; END;" is ONE statement, and splitting it naively drops every
+// Split on ";" but keep a trigger body whole: "BEGIN INSERT ...; END;" is ONE statement, and splitting it naively drops every
 // trigger, which would silently disable the very change feed this test is about.
 const statements = (sql) => {
   const out = []; let buf = "";

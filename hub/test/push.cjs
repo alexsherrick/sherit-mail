@@ -128,21 +128,21 @@ const fire = async (listeners, type, ev) => { const fn = listeners[type]; if (!f
     check(calls.some((c) => String(c.url).startsWith("https://gmail.googleapis.com/")), "a HIDDEN (backgrounded, possibly frozen) window does NOT suppress the prefetch");
   }
   { // cache.addAll is atomic: one bad URL used to leave the WHOLE shell cache empty, silently, for a whole version
-    const res = (ok, hdr = {}) => ({ ok, status: ok ? 200 : 404, headers: { get: (k) => hdr[k.toLowerCase()] ?? null }, clone() { return this; } });
+    const res = (ok, hdr = {}) => ({ ok, status: ok ? 200 : 404, headers: { get: (k) => ({ "x-app-version": "test", ...hdr })[k.toLowerCase()] ?? null }, clone() { return this; } });   // this build's answers
     const { listeners, cached } = boot({ shellFetch: (u) => (u === "/search.worker.js" ? res(false) : res(true, u === "/" ? { "x-app-shell": "1" } : {})) });
     await fire(listeners, "install", {});
     check(cached.includes("/") && cached.includes("/app.js"), `one failing shell URL no longer empties the cache — cached ${cached.length}: ${cached.join(", ")}`);
     check(!cached.includes("/search.worker.js"), "and the entry that actually failed is the only one missing");
   }
   { // a signed-out "/" is ALSO a 200 (the sign-in page); baking it in as the shell would show a login screen from cache for ever
-    const res = (ok, hdr = {}) => ({ ok, status: ok ? 200 : 404, headers: { get: (k) => hdr[k.toLowerCase()] ?? null }, clone() { return this; } });
+    const res = (ok, hdr = {}) => ({ ok, status: ok ? 200 : 404, headers: { get: (k) => ({ "x-app-version": "test", ...hdr })[k.toLowerCase()] ?? null }, clone() { return this; } });   // this build's answers
     const { listeners, cached } = boot({ shellFetch: () => res(true, {}) });   // no x-app-shell header anywhere
     await fire(listeners, "install", {});
     check(!cached.includes("/"), "install refuses to cache a signed-out / as the app shell");
     check(cached.includes("/app.js"), "while still caching the assets that are fine");
   }
   { // a worker whose shell cannot answer a launch must NOT take over from one whose shell can
-    const res = (ok, hdr = {}) => ({ ok, status: ok ? 200 : 404, headers: { get: (k) => hdr[k.toLowerCase()] ?? null }, clone() { return this; } });
+    const res = (ok, hdr = {}) => ({ ok, status: ok ? 200 : 404, headers: { get: (k) => ({ "x-app-version": "test", ...hdr })[k.toLowerCase()] ?? null }, clone() { return this; } });   // this build's answers
     const warm = boot({ shellFetch: (u) => res(true, u === "/" ? { "x-app-shell": "1" } : {}) });
     await fire(warm.listeners, "install", {});
     check(warm.calls.some((c) => c.skipWaiting), "a warm replacement shell takes over immediately");

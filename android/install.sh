@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the release app and install it on the phone plugged into this Mac (USB debugging on)../install.sh
+# Build the release app and install it on the phone plugged into this Mac (USB debugging on). ./install.sh
 # ADB installs stay outside Google's developer-verification rules, so this works with no Play Store and no registration.
 set -euo pipefail
 cd "$(dirname "$0")"

@@ -20,6 +20,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private weak var main: MainWindowController?
     private var timer: Timer?
     private var polling = false
+    private var acts = NotifyActions.fallback   // the user's notification buttons, as the hub's feed names them
+    private var categories = Set<String>()
     private let center = UNUserNotificationCenter.current()
     private var cursor: Int? {
         get { UserDefaults.standard.object(forKey: "feedCursor") as? Int }
@@ -30,6 +32,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     func start() {
         center.delegate = self
+        useButtons(NotifyActions.fallback)
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, err in appLog("notifications \(granted ? "allowed" : "NOT allowed") \(err.map { "\($0)" } ?? "")") }
         timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.poll() }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -56,6 +59,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 let items = j["items"] as? [[String: Any]] ?? []
                 NSLog("SheritMail: feed cursor %@, %d item(s)", String(describing: j["cursor"] ?? "-"), items.count)
                 DispatchQueue.main.async {
+                    if let a = j["acts"] as? [String] { self.useButtons(NotifyActions.clean(a)) }
                     for it in items { self.apply(it) }
                     if let next = j["cursor"] as? Int { self.cursor = next }
                 }
@@ -85,7 +89,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         content.body = it["body"] as? String ?? ""
         content.sound = .default
         content.threadIdentifier = account
-        content.userInfo = ["url": it["url"] as? String ?? "/"]
+        content.userInfo = ["url": it["url"] as? String ?? "/", "account": account, "thread": it["thread"] as? String ?? ""]
+        if it["thread"] is String, ["gmail", "hub", "imap"].contains(kind) { content.categoryIdentifier = NotifyActions.categoryId(acts) }
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { err in appLog("posted \(id)\(err.map { " ERROR \($0)" } ?? "")") }
         if let thread = it["thread"] as? String, ["gmail", "hub", "imap"].contains(kind) { prefetch(kind: kind, account: account, thread: thread) }
     }
@@ -126,9 +131,56 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         done(inFront ? [.list] : [.banner, .list, .sound])
     }
 
+    /// The categories this app has registered: one per button set it has used, so a notification already on screen keeps its buttons
+    /// after the user changes them.
+    private func useButtons(_ a: [String]) {
+        acts = a
+        let id = NotifyActions.categoryId(a)
+        guard !categories.contains(id) else { return }
+        categories.insert(id)
+        center.getNotificationCategories { have in
+            var all = have.filter { !$0.identifier.hasPrefix("mail:") || self.categories.contains($0.identifier) }
+            all.insert(NotifyActions.category(a))
+            self.center.setNotificationCategories(all)
+        }
+    }
+
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-        let path = r.notification.request.content.userInfo["url"] as? String ?? "/"
-        DispatchQueue.main.async { self.main?.open(path: path) }
-        done()
+        let info = r.notification.request.content.userInfo
+        let act = r.actionIdentifier
+        if act == UNNotificationDefaultActionIdentifier || act == UNNotificationDismissActionIdentifier || NotifyActions.labels[act] == nil {
+            if act != UNNotificationDismissActionIdentifier {
+                let path = info["url"] as? String ?? "/"
+                DispatchQueue.main.async { self.main?.open(path: path) }
+            }
+            done(); return
+        }
+        let account = info["account"] as? String ?? "", thread = info["thread"] as? String ?? "", id = r.notification.request.identifier
+        let text = (r as? UNTextInputNotificationResponse)?.userText
+        guard let main else { tell("Couldn't do that from the notification. Open Sherit Mail."); done(); return }
+        main.webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+            guard let self, let mh = cookies.first(where: { $0.name == "mh" && $0.domain.hasSuffix(HUB.host!) }),
+                  let req = NotifyActions.request(base: HUB, cookie: mh.value, action: act, account: account, thread: thread, text: text) else {
+                appLog("button \(act) \(id): not sent (signed out, or nothing to send)"); self?.tell("Couldn't do that from the notification. Open Sherit Mail."); done(); return
+            }
+            URLSession.shared.dataTask(with: req) { data, resp, err in
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                appLog("button \(act) \(id): \(code)\(err.map { " \($0)" } ?? "")")
+                DispatchQueue.main.async {
+                    if (200..<300).contains(code) { self.center.removeDeliveredNotifications(withIdentifiers: [id]) }
+                    else {
+                        let why = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["error"] as? String
+                        self.tell("\(NotifyActions.labels[act] ?? act) didn't go through\(why.map { ": \($0)" } ?? (code == 0 ? ": no connection" : " (\(code))")). Open Sherit Mail to try again.")
+                    }
+                    done()
+                }
+            }.resume()
+        }
+    }
+
+    /// A one-line notice from the app itself (a button that did not go through).
+    private func tell(_ msg: String) {
+        let c = UNMutableNotificationContent(); c.title = "Sherit Mail"; c.body = msg
+        center.add(UNNotificationRequest(identifier: "notice-\(UUID().uuidString)", content: c, trigger: nil))
     }
 }

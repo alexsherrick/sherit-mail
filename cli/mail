@@ -15,13 +15,22 @@ usage:
   mail inbox [N] [-q QUERY] [-b BOX]        list threads (BOX: inbox|unread|starred|archived|held|trash|all)
   mail archive|trash|restore|star|unstar|unread|read THREAD_ID
   mail purge THREAD_ID                      delete forever (thread must be in trash)
-  mail forward MESSAGE_ID --to ADDR [--from ADDR] [--body NOTE]
+  mail forward MESSAGE_ID --to ADDR[,ADDR] [--cc ADDR[,ADDR]] [--from ADDR] [--name "Display Name"] [--body NOTE] [--plain] [--no-attachments] [--letterhead]
+      --plain: no letterhead; --no-attachments leaves the original's files off (pictures shown in its body still go)
   mail rules                                per-address forward/hold rules
   mail read THREAD_ID|MESSAGE_ID            print a conversation (bodies as text); a message id opens its conversation
   mail show MESSAGE_ID                      print one message (json)
-  mail send --from ADDR [--name "Display Name"] --to ADDR[,ADDR] --subject S (--body TEXT | --body-file F | stdin) [--cc ADDR] [--html FILE] [--attach FILE]... [--plain]
-  mail reply MESSAGE_ID (--body TEXT | --body-file F | stdin) [--all] [--to ADDR] [--cc ADDR] [--from ADDR] [--name "Display Name"] [--attach FILE]... [--dry-run]
-      --dry-run prints the From, To (after Reply-To), Cc, Subject and each file the reply would carry, and sends nothing
+  mail send --from ADDR [--name "Display Name"] --to ADDR[,ADDR] --subject S (--body TEXT | --body-file F | stdin) [--cc ADDR] [--html FILE] [--attach FILE]... [--plain] [--letterhead]
+  mail draft-reply MESSAGE_ID (--body TEXT | --body-file F | stdin) [--from ADDR] [--name "Display Name"]
+      saves the reply as a draft on the hub (Drafts on every device) and sends nothing; From defaults to the address it was sent to
+  mail drafts | mail draft-delete DRAFT_ID   the drafts this token may see / discard one
+  mail reply MESSAGE_ID (--body TEXT | --body-file F | stdin) [--all] [--to ADDR[,ADDR]] [--cc ADDR[,ADDR]] [--subject S] [--from ADDR] [--name "Display Name"] [--attach FILE]... [--plain] [--no-quote] [--letterhead] [--dry-run]
+      --to and --cc REPLACE the recipients, they do not add to them: with --to, the person you are answering is on it only if you list them
+      --subject replaces "Re: <their subject>"; the reply still threads under the message it answers
+      --plain: no letterhead, and the conversation goes under your text, Outlook style (the message answered, then each one before it,
+        newest first, none of their files); --no-quote leaves that off
+      --dry-run prints the From, To (after Reply-To), Cc, Subject, each file and the whole text the reply would carry, quote included, and sends nothing
+      Letterheads: domain7.example frames every send unless --plain; domain8.example sends bare unless --letterhead (send, reply, forward)
       From may be any address on an onboarded domain (identities are suggestions, not a limit); --from "Name <addr>" also works
   mail identities | mail identity add ADDR "Display Name"
   mail events | mail stats | mail raw MESSAGE_ID
@@ -38,7 +47,7 @@ usage:
 U
 exit 1; }
 b64() { base64 < "$1" | tr -d '\n'; }
-# A known extension decides the type; `file` decides only the rest. `file` calls a python-docx.docx application/octet-stream
+# A known extension decides the type; `file` decides only the rest. `file` calls a python-docx .docx application/octet-stream
 # (Example_Addendum_A.docx), which the recipient's mail app offers as an unknown file.
 mime() { case "$(printf '%s' "${1##*.}" | tr '[:upper:]' '[:lower:]')" in
   pdf) echo application/pdf;; doc) echo application/msword;; docx) echo application/vnd.openxmlformats-officedocument.wordprocessingml.document;;
@@ -99,18 +108,54 @@ for m in d["messages"]:
     print(); print(body.strip()[:20000]); print()
 ';;
   show) [ $# -ge 1 ] || usage; api "$URL/api/messages/$1" | jq_or_cat .;;
+  # A reply saved as a draft on the hub, never sent: it shows in Drafts on every device and opens in that conversation's
+  # reply sheet, for the user to read, change and send.
+  draft-reply)
+    [ $# -ge 1 ] || usage; MID="$1"; shift; FROM=""; NAME=""; BODY=""; BODY_FILE=""
+    while [ $# -gt 0 ]; do case "$1" in --from) FROM="$2"; shift 2;; --name) NAME="$2"; shift 2;; --body) BODY="$2"; shift 2;; --body-file) BODY_FILE="$2"; shift 2;; *) usage;; esac; done
+    TEXT=$(read_body); TMPD=$(mktemp -d)
+    api "$URL/api/messages/$MID" > "$TMPD/parent.json"
+    python3 - "$FROM" "$NAME" "$TEXT" "$TMPD" <<'P' || { rm -rf "$TMPD"; exit 1; }
+import sys,json,uuid,re,os
+f,name,text,tmp=sys.argv[1:5]
+p=json.load(open(os.path.join(tmp,"parent.json")))
+m=p.get("message")
+if not m: sys.exit("message not found: "+json.dumps(p)[:200])
+def addr(v):
+    v=(v or "").strip(); x=re.search(r"<([^>]+)>",v); return (x.group(1) if x else v).strip().lower()
+frm=(f or m.get("identity") or "").strip().lower()
+if m.get("direction")=="out": to=",".join(a.get("address","") for a in (m.get("to_addrs") or []) if a.get("address"))
+else: to=addr(m.get("reply_to")) or addr(m.get("from_addr"))
+subj=m.get("subject") or ""
+subj=subj if re.match(r"(?i)^re:",subj) else "Re: "+subj
+key="hub|"+m["thread_id"]
+snip=re.sub(r"\s+"," ",text).strip()[:140]
+content={"kind":"reply","key":key,"from":frm,"from_name":name,"all":False,"text":text,"md":False,"plain":False,"subject":subj,"to":to}
+open(os.path.join(tmp,"id"),"w").write(str(uuid.uuid4()))
+json.dump({"base_rev":0,"kind":"reply","thread_key":key,"from":frm,"to":to,"subject":subj,"snippet":snip,"n_files":0,"device":"agent","content":content},open(os.path.join(tmp,"body.json"),"w"))
+P
+    DID=$(cat "$TMPD/id")
+    api -X PUT -H "Content-Type: application/json" --data-binary @"$TMPD/body.json" "$URL/api/drafts/$DID" | python3 -c 'import sys,json; r=json.load(sys.stdin); print("draft "+sys.argv[1]+" saved (rev %s): open Drafts in the app to read and send it" % r["rev"]) if "rev" in r else sys.exit("draft not saved: "+json.dumps(r))' "$DID"; RC=$?
+    rm -rf "$TMPD"; exit $RC;;
+  drafts) api "$URL/api/drafts" | python3 -c '
+import sys,json,re
+c=lambda x: re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", str(x or ""))
+for d in json.load(sys.stdin)["drafts"]:
+    print(c(d["id"]), c(d.get("updated_at"))[:16], c(d.get("kind")), c(d.get("from")), "->", c(d.get("to"))[:40], "|", c(d.get("subject"))[:50], "|", c(d.get("snippet"))[:60])';;
+  draft-delete) [ $# -ge 1 ] || usage; api -X DELETE "$URL/api/drafts/$1" | jq_or_cat .;;
   raw) [ $# -ge 1 ] || usage   # to a terminal, the message's escape codes are dropped; piped or redirected, the bytes are as stored
     if [ -t 1 ]; then api "$URL/api/raw/$1" | clean_out; else api "$URL/api/raw/$1"; fi;;   # clean_out also drops UTF-8 C1
   send)
-    FROM=""; NAME=""; TO=""; CC=""; SUBJ=""; BODY=""; BODY_FILE=""; HTMLF=""; ATT=(); PLAIN=""
-    while [ $# -gt 0 ]; do case "$1" in --plain) PLAIN=1; shift;; --from) FROM="$2"; shift 2;; --name) NAME="$2"; shift 2;; --to) TO="$2"; shift 2;; --cc) CC="$2"; shift 2;; --subject) SUBJ="$2"; shift 2;; --body) BODY="$2"; shift 2;; --body-file) BODY_FILE="$2"; shift 2;; --html) HTMLF="$2"; shift 2;; --attach) ATT+=("$2"); shift 2;; *) usage;; esac; done
+    FROM=""; NAME=""; TO=""; CC=""; SUBJ=""; BODY=""; BODY_FILE=""; HTMLF=""; ATT=(); PLAIN=""; LH=""
+    while [ $# -gt 0 ]; do case "$1" in --plain) PLAIN=1; shift;; --letterhead) LH=1; shift;; --from) FROM="$2"; shift 2;; --name) NAME="$2"; shift 2;; --to) TO="$2"; shift 2;; --cc) CC="$2"; shift 2;; --subject) SUBJ="$2"; shift 2;; --body) BODY="$2"; shift 2;; --body-file) BODY_FILE="$2"; shift 2;; --html) HTMLF="$2"; shift 2;; --attach) ATT+=("$2"); shift 2;; *) usage;; esac; done
     [ -n "$FROM" ] && [ -n "$TO" ] && [ -n "$SUBJ" ] || usage
     TEXT=$(read_body); ATTJ=$(attachments_json ${ATT[@]+"${ATT[@]}"})
-    python3 - "$FROM" "$TO" "$CC" "$SUBJ" "$TEXT" "$HTMLF" "$ATTJ" "$NAME" "$PLAIN" <<'P' > /tmp/mailhub_send.json
+    python3 - "$FROM" "$TO" "$CC" "$SUBJ" "$TEXT" "$HTMLF" "$ATTJ" "$NAME" "$PLAIN" "$LH" <<'P' > /tmp/mailhub_send.json
 import sys,json
-f,to,cc,s,t,h,att,name,plain=sys.argv[1:10]
+f,to,cc,s,t,h,att,name,plain,lh=sys.argv[1:11]
 d={"from":f,"to":[x.strip() for x in to.split(",") if x.strip()],"subject":s,"text":t}
 if plain: d["plain"]=True
+if lh: d["letterhead"]=True   # a brand whose letterhead is off unless asked for (domain8.example) gets it
 if name: d["from_name"]=name
 if cc: d["cc"]=[x.strip() for x in cc.split(",") if x.strip()]
 if h: d["html"]=open(h).read()
@@ -120,14 +165,17 @@ print(json.dumps(d))
 P
     api -X POST -H "Content-Type: application/json" --data-binary @/tmp/mailhub_send.json "$URL/api/send"; echo; rm -f /tmp/mailhub_send.json;;
   reply)
-    [ $# -ge 1 ] || usage; MID="$1"; shift; MODE="one"; TO=""; CC=""; FROM=""; NAME=""; BODY=""; BODY_FILE=""; ATT=(); DRY=""; PLAIN=""
-    while [ $# -gt 0 ]; do case "$1" in --all) MODE="all"; shift;; --plain) PLAIN=1; shift;; --dry-run) DRY=1; shift;; --to) TO="$2"; shift 2;; --cc) CC="$2"; shift 2;; --from) FROM="$2"; shift 2;; --name) NAME="$2"; shift 2;; --body) BODY="$2"; shift 2;; --body-file) BODY_FILE="$2"; shift 2;; --attach) ATT+=("$2"); shift 2;; *) usage;; esac; done
+    [ $# -ge 1 ] || usage; MID="$1"; shift; MODE="one"; TO=""; CC=""; SUBJ=""; FROM=""; NAME=""; BODY=""; BODY_FILE=""; ATT=(); DRY=""; PLAIN=""; QUOTE=1; LH=""
+    while [ $# -gt 0 ]; do case "$1" in --all) MODE="all"; shift;; --plain) PLAIN=1; shift;; --letterhead) LH=1; shift;; --no-quote) QUOTE=""; shift;; --dry-run) DRY=1; shift;; --to) TO="$2"; shift 2;; --cc) CC="$2"; shift 2;; --subject) SUBJ="$2"; shift 2;; --from) FROM="$2"; shift 2;; --name) NAME="$2"; shift 2;; --body) BODY="$2"; shift 2;; --body-file) BODY_FILE="$2"; shift 2;; --attach) ATT+=("$2"); shift 2;; *) usage;; esac; done
     TEXT=$(read_body); ATTJ=$(attachments_json ${ATT[@]+"${ATT[@]}"})
-    python3 - "$MODE" "$TO" "$CC" "$FROM" "$TEXT" "$ATTJ" "$NAME" "$PLAIN" <<'P' > /tmp/mailhub_reply.json
+    python3 - "$MODE" "$TO" "$CC" "$FROM" "$TEXT" "$ATTJ" "$NAME" "$PLAIN" "$SUBJ" "$QUOTE" "$LH" <<'P' > /tmp/mailhub_reply.json
 import sys,json
-mode,to,cc,f,t,att,name,plain=sys.argv[1:9]
+mode,to,cc,f,t,att,name,plain,subj,quote,lh=sys.argv[1:12]
 d={"mode":mode,"text":t}
 if plain: d["plain"]=True
+if lh: d["letterhead"]=True
+if plain and quote: d["quote_thread"]=True   # the hub puts the conversation under the text (threadQuote); --no-quote leaves it off
+if subj: d["subject"]=subj
 if name: d["from_name"]=name
 if to: d["to"]=[x.strip() for x in to.split(",") if x.strip()]
 if cc: d["cc"]=[x.strip() for x in cc.split(",") if x.strip()]
@@ -137,6 +185,7 @@ if a: d["attachments"]=a
 print(json.dumps(d))
 P
     # --dry-run asks the hub's /reply/preview, which resolves the same reply and sends nothing; a hub without it answers 404.
+    # The text printed is the hub's own, the quoted conversation included: what the recipient would read, not a copy built here.
     if [ -n "$DRY" ]; then
       api -X POST -H "Content-Type: application/json" --data-binary @/tmp/mailhub_reply.json "$URL/api/messages/$MID/reply/preview" | python3 -c '
 import sys,json
@@ -152,6 +201,9 @@ if d["bcc"]: print("Bcc:     " + ", ".join(d["bcc"]))
 print("Subject: " + d["subject"])
 if d.get("in_reply_to"): print("Answers: " + d["in_reply_to"])
 for a in d["attachments"]: print("Attach:  %s  %s  %s bytes" % (a["filename"], a["type"], format(a["bytes"], ",")))
+if "text" not in d: print("(this hub does not show the text it would send: deploy the hub)"); sys.exit(0)
+print("-" * 78); print(d["text"]); print("-" * 78)
+if d.get("has_html"): print("(an HTML part goes too: the letterhead around this text, quoting the message answered)")
 ' || { rm -f /tmp/mailhub_reply.json; exit 1; }
       rm -f /tmp/mailhub_reply.json; exit 0
     fi
@@ -162,12 +214,17 @@ for a in d["attachments"]: print("Attach:  %s  %s  %s bytes" % (a["filename"], a
     api -X PATCH -H "Content-Type: application/json" -d "$B" "$URL/api/threads/$TID"; echo;;
   purge) [ $# -ge 1 ] || usage; TID=$(resolve_thread "$1"); api -X DELETE "$URL/api/threads/$TID"; echo;;
   forward)
-    [ $# -ge 2 ] || usage; MID="$1"; shift; TO=""; FROM=""; BODY=""; BODY_FILE=""
-    while [ $# -gt 0 ]; do case "$1" in --to) TO="$2"; shift 2;; --from) FROM="$2"; shift 2;; --body) BODY="$2"; shift 2;; --body-file) BODY_FILE="$2"; shift 2;; *) usage;; esac; done
+    [ $# -ge 2 ] || usage; MID="$1"; shift; TO=""; CC=""; FROM=""; NAME=""; BODY=""; BODY_FILE=""; PLAIN=""; NOATT=""; LH=""
+    while [ $# -gt 0 ]; do case "$1" in --letterhead) LH=1; shift;; --to) TO="$2"; shift 2;; --cc) CC="$2"; shift 2;; --from) FROM="$2"; shift 2;; --name) NAME="$2"; shift 2;; --body) BODY="$2"; shift 2;; --body-file) BODY_FILE="$2"; shift 2;; --plain) PLAIN=1; shift;; --no-attachments) NOATT=1; shift;; *) usage;; esac; done
     [ -n "$TO" ] || usage; TEXT=""; if [ -n "$BODY" ] || [ -n "$BODY_FILE" ] || [ ! -t 0 ]; then TEXT=$(read_body); fi
-    python3 - "$TO" "$FROM" "$TEXT" <<'P' > /tmp/mailhub_fwd.json
-import sys,json; to,f,t=sys.argv[1:4]; d={"to":[x.strip() for x in to.split(",") if x.strip()],"text":t}
+    python3 - "$TO" "$FROM" "$TEXT" "$CC" "$NAME" "$PLAIN" "$NOATT" "$LH" <<'P' > /tmp/mailhub_fwd.json
+import sys,json; to,f,t,cc,name,plain,noatt,lh=sys.argv[1:9]; d={"to":[x.strip() for x in to.split(",") if x.strip()],"text":t}
+if lh: d["letterhead"]=True
 if f: d["from"]=f
+if cc: d["cc"]=[x.strip() for x in cc.split(",") if x.strip()]
+if name: d["from_name"]=name   # as mail reply --name: the From's display name
+if plain: d["plain"]=True
+if noatt: d["no_attachments"]=True
 print(json.dumps(d))
 P
     api -X POST -H "Content-Type: application/json" --data-binary @/tmp/mailhub_fwd.json "$URL/api/messages/$MID/forward"; echo; rm -f /tmp/mailhub_fwd.json;;

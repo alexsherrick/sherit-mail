@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.MailTo
@@ -15,6 +16,8 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
 import android.view.ViewGroup
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import android.webkit.ValueCallback
@@ -365,8 +368,33 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) answer(JSONObject.quote(uri.toString())) else fail("could not save the file")
             }.start()
             "openFile" -> openSaved(args.optString("uri"))?.let { fail(it) } ?: answer("true")
+            "print" -> { val html = args.optString("html"); if (html.isEmpty() || html.length > (32 shl 20)) fail("nothing to print") else { printDocument(html, args.optString("title").take(120)); answer("true") } }
             else -> fail("unknown op")
         }
+    }
+
+    // Print. The page's print document (one message or a conversation, the mails in it already cleaned by
+    // the page) in a web view of its own with JavaScript off, through Android's print service, as developer.android.com's "Printing
+    // HTML documents" does it: load it, then hand createPrintDocumentAdapter to PrintManager once the page has finished. The web view
+    // is kept until the next print ("Keep a reference to WebView object until you pass the PrintDocumentAdapter to the PrintManager").
+    // Its base is the hub, so the mails' pictures come through the hub with this app's own cookie.
+    private var printView: WebView? = null
+    private fun printDocument(html: String, title: String) {
+        val w = WebView(this)
+        w.settings.javaScriptEnabled = false
+        var sent = false
+        w.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true   // nothing in it is followed
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (sent) return
+                sent = true
+                val name = title.ifBlank { "Mail" }
+                runCatching { (getSystemService(Context.PRINT_SERVICE) as PrintManager).print(name, view.createPrintDocumentAdapter(name), PrintAttributes.Builder().build()) }
+                    .onFailure { Log.w("SheritPrint", "print failed: $it") }
+            }
+        }
+        printView = w
+        w.loadDataWithBaseURL(Hub.ORIGIN + "/", html, "text/html", "utf-8", null)
     }
 
     // Attachments. Saved to Downloads through MediaStore, pending until fully written so nothing sees half a file,

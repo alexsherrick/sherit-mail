@@ -3,7 +3,7 @@
 
 A mail rendered far too small) Google Cloud Support's quota reply is `<pre>` and nothing else. A browser never
 wraps a <pre>, so every paragraph stayed one line, the body measured several times wider than the pane, and fitFrame scaled the whole
-mail down until that line fitted. Plain-text mail already wraps (app.html: `.m.b pre{white-space:pre-wrap}`); the frame that holds an
+mail down until that line fitted. Plain-text mail already wraps (app.html: `.m .b pre{white-space:pre-wrap}`); the frame that holds an
 HTML mail had no rule for <pre> at all. The control: a fixed 600 px newsletter on a phone must STILL be scaled, so the fit itself is
 untouched. Usage: python3 test/fit.py"""
 import sys

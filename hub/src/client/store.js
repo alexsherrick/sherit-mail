@@ -140,15 +140,20 @@ function searchWhen(v, now) {   // a date as the ms of its midnight on this devi
   m = /^(\d{1,4})([dmy])$/i.exec(v); if (m) { const n = +m[1], t = new Date(now); if (/d/i.test(m[2])) t.setDate(t.getDate() - n); else if (/m/i.test(m[2])) t.setMonth(t.getMonth() - n); else t.setFullYear(t.getFullYear() - n); return t.getTime(); }
   return null;
 }
+// label: and -label: a label's name, quoted when it has a space (label:"Data Brokers"), Gmail's way; kept as typed, and
+// matched without regard to case, a space, a hyphen or a slash (Gmail's own query spells "Data Brokers" label:data-brokers). labelKey is
+// that comparison; the hub's searchQuery reads the same.
+const labelKey = (n) => String(n || "").toLowerCase().replace(/[\s/]/g, "-");
 function parseSearch(q, now = Date.now()) {
-  const s = { text: "", in: [], notIn: [], want: [], after: null, before: null, ops: false }; const words = [];
-  for (const m of String(q || "").matchAll(/(?:[a-z]+:)?"[^"]*"|\S+/gi)) {
-    const tok = m[0], o = /^(-?)(in|is|has|after|before|newer|older|newer_than|older_than):(.+)$/i.exec(tok);
-    const neg = !!(o && o[1]), op = o ? o[2].toLowerCase() : "", v = o ? o[3].toLowerCase() : "";
-    if (op === "in" && SEARCH_IN[v]) (neg ? s.notIn : s.in).push(SEARCH_IN[v]);
+  const s = { text: "", in: [], notIn: [], want: [], labels: [], notLabels: [], after: null, before: null, ops: false }; const words = [];
+  for (const m of String(q || "").matchAll(/(?:-?[a-z]+:)?"[^"]*"|\S+/gi)) {
+    const tok = m[0], o = /^(-?)(in|is|has|label|after|before|newer|older|newer_than|older_than):(.+)$/i.exec(tok);
+    const neg = !!(o && o[1]), op = o ? o[2].toLowerCase() : "", v = o ? o[3].toLowerCase() : "", lv = op === "label" ? o[3].replace(/^"([^"]*)"$/, "$1").trim() : "";
+    if (op === "label" && lv && !lv.includes('"')) (neg ? s.notLabels : s.labels).push(lv);
+    else if (op === "in" && SEARCH_IN[v]) (neg ? s.notIn : s.in).push(SEARCH_IN[v]);
     else if (op === "is" && SEARCH_IS[v]) s.want.push(SEARCH_IS[v][neg ? 1 : 0]);
     else if (op === "has" && (v === "attachment" || v === "attachments")) s.want.push(neg ? "noatt" : "att");
-    else if (op && op !== "in" && op !== "is" && op !== "has" && searchWhen(v, now) != null && (/_than$/.test(op) === /^\d{1,4}[dmy]$/.test(v))) {
+    else if (op && op !== "in" && op !== "is" && op !== "has" && op !== "label" && searchWhen(v, now) != null && (/_than$/.test(op) === /^\d{1,4}[dmy]$/.test(v))) {
       const at = searchWhen(v, now), late = (op === "after" || op === "newer" || op === "newer_than") !== neg;   // -after: is before:
       if (late) s.after = s.after == null ? at : Math.max(s.after, at); else s.before = s.before == null ? at : Math.min(s.before, at);
     } else { words.push(tok); continue; }
@@ -161,6 +166,7 @@ function parseSearch(q, now = Date.now()) {
 function serverQuery(q, now = Date.now()) {
   const s = parseSearch(q, now); if (!s.ops) return String(q || "").trim();
   return [s.text, ...s.in.map((v) => SEARCH_GMAIL[v]), ...s.notIn.map((v) => "-" + SEARCH_GMAIL[v]), ...s.want.map((v) => SEARCH_GMAIL[v]),
+    ...s.labels.map((v) => `label:"${v}"`), ...s.notLabels.map((v) => `-label:"${v}"`),
     ...(s.after != null ? ["after:" + Math.floor(s.after / 1000)] : []), ...(s.before != null ? ["before:" + Math.ceil(s.before / 1000)] : [])].filter(Boolean).join(" ");
 }
 

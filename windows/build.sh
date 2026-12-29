@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build "Sherit Mail" for Windows from this Mac: a cross-compiled x64 build in an NSIS installer, signed for
 # the app's own updater with ~/.config/mailhub/windows-updater.key (never in git).
-#  ./build.sh -> build/SheritMail_<v>_x64-setup.exe (+.sig) and build/latest.json
+#  ./build.sh -> build/SheritMail_<v>_x64-setup.exe (+ .sig) and build/latest.json
 #  ./build.sh --publish -> also uploads them to the hub's R2 (dl/windows/), where /dl/windows/* serves them and every
 #  installed copy picks the new version up within six hours. Bump `version` in src-tauri/Cargo.toml
 #  first: the updater only installs a higher version.

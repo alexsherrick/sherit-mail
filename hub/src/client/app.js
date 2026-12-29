@@ -18,7 +18,7 @@ const addrOf = (s) => { const m = String(s || "").match(/<([^<>]+)>/); return lc
 // The display name of `"Name" <addr>`, else the address's local part. Without a regex over the whole value: the old
 // /^\s*"?([^"<]*?)"?\s*<[^>]+>\s*$/ backtracked cubically: 12.7 s for a From padded with 4,000 spaces. Same answers (200,020 inputs).
 const nameOf = (s) => { const v = String(s || ""), i = v.indexOf("<"); if (i >= 0 && /^<[^>]+>\s*$/.test(v.slice(i))) { let n = v.slice(0, i).trim(); if (n.startsWith('"')) n = n.slice(1); if (n.endsWith('"')) n = n.slice(0, -1); if (!n.includes('"')) return n.trim(); } return v.split("@")[0].trim(); };
-const toast = (m, ms = 2600, undo = null, label = "Undo") => { const t = $("#toast"); t.textContent = m; t.onclick = null; if (undo) { const b = document.createElement("button"); b.textContent = label; b.style.cssText = "margin-left:12px;padding:3px 10px;border-radius:6px;border:1px solid currentColor;background:transparent;color:inherit"; b.onclick = (e) => { e.stopPropagation(); t.style.display = "none"; undo(); }; t.appendChild(b); ms = 5000; } t.style.display = "block"; clearTimeout(toast._t); toast._t = setTimeout(() => (t.style.display = "none"), ms); };
+const toast = (m, ms = 2600, undo = null, label = "Undo") => { const t = $("#toast"); t.textContent = m; t.onclick = null; if (undo) { const b = document.createElement("button"); b.textContent = label; b.style.cssText = "margin-left:12px;padding:3px 10px;border-radius:6px;border:1px solid currentColor;background:transparent;color:inherit"; b.onclick = (e) => { e.stopPropagation(); t.style.display = "none"; undo(); }; t.appendChild(b); ms = Math.max(ms, 5000); } t.style.display = "block"; clearTimeout(toast._t); toast._t = setTimeout(() => (t.style.display = "none"), ms); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // In-app confirm: a toast with buttons (Enter = confirm, Esc = cancel); never a native dialog, which freezes the page. Resolves false after 30 s.
 // `alt` adds a third choice, which resolves "alt" (a send check's "Add Dana and send").
@@ -48,7 +48,11 @@ function askText(title, value = "", { ok = "OK", placeholder = "" } = {}) {
     $("#askc").onclick = () => finish(null); $("#asko").onclick = () => finish(inp.value); inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); finish(inp.value); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(null); } };
   });
 }
-const b64u = { enc: (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""), decToStr: (s) => { s = s.replace(/-/g, "+").replace(/_/g, "/"); const bin = atob(s + "=".repeat((4 - (s.length % 4)) % 4)); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new TextDecoder().decode(u); }, decBytes: (s) => { s = s.replace(/-/g, "+").replace(/_/g, "/"); const bin = atob(s + "=".repeat((4 - (s.length % 4)) % 4)); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; } };
+// Bytes to base64 in 32 KiB slices. Spreading a whole array into String.fromCharCode passes one argument per byte, and V8 throws
+// "RangeError: Maximum call stack size exceeded" past about 110,000 of them: every Gmail send over about 110 KB failed that way
+// (a forwarded airline confirmation). test/bigbytes.mjs keeps the spread out of src/.
+const b64OfBytes = (b) => { const u = b instanceof Uint8Array ? b : new Uint8Array(b); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+const b64u = { enc: (bytes) => b64OfBytes(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""), decToStr: (s) => { s = s.replace(/-/g, "+").replace(/_/g, "/"); const bin = atob(s + "=".repeat((4 - (s.length % 4)) % 4)); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new TextDecoder().decode(u); }, decBytes: (s) => { s = s.replace(/-/g, "+").replace(/_/g, "/"); const bin = atob(s + "=".repeat((4 - (s.length % 4)) % 4)); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; } };
 const utf8b64 = (s) => btoa(unescape(encodeURIComponent(s)));
 // Every row's date is formatted on every render, and each toLocale*String call builds a fresh Intl formatter: 240 rows cost ~28 ms on a
 // phone-speed CPU, more than building the rows themselves. The formatters are made once and each label is remembered;
@@ -112,9 +116,9 @@ const SWIPE_COLORS = { archive: "var(--ok)", trash: "var(--danger)", spam: "var(
 const SWIPE_DEFAULTS = { left: "archive", leftLong: "trash", right: "snooze", rightLong: "block" }; // Spark-style: a short swipe and a long swipe per side
 const prefs = () => ((p) => { p.swipes = { ...SWIPE_DEFAULTS, ...(p.swipes || {}) }; return p; })({ swipes: { ...SWIPE_DEFAULTS }, showDupes: false, groupByDay: true, notify: "all", gatekeeper: "off", openInChrome: true, groupSenders: true, signatures: {}, setAside: [], knownSenders: [], catOverrides: {}, priorityThreads: [], keys: {}, snippets: [], splits: [], muted: [], mutedAt: {}, renames: {}, replyLater: [], ...(state.prefs || {}) });
 // Prefs come from the hub as free-form JSON; anything of the wrong shape falls back to its default so a bad value cannot break the UI.
-function normalizePrefs(p) { const out = { ...p }; for (const k of ["setAside", "knownSenders", "priorityThreads", "snippets", "splits", "muted", "replyLater", "acctOrder", "ownRows"]) if (!Array.isArray(out[k])) delete out[k]; if (out.ownRows) out.ownRows = out.ownRows.filter((x) => typeof x === "string").map((x) => x.toLowerCase()); for (const k of ["acctNames", "acctColors", "swipes", "signatures", "catOverrides", "keys", "mutedAt", "renames", "notifyByAccount", "followDone", "rsvp"]) if (!out[k] || typeof out[k] !== "object" || Array.isArray(out[k])) delete out[k]; for (const k of ["notify", "gatekeeper", "compose"]) if (typeof out[k] !== "string") delete out[k]; for (const k of ["openInChrome", "groupByDay", "showDupes", "groupSenders", "splitDomains", "followUps", "logos"]) if (out[k] !== undefined && typeof out[k] !== "boolean") delete out[k]; if (out.snippets) out.snippets = out.snippets.filter((s) => s && typeof s.name === "string" && typeof s.text === "string"); if (out.splits) out.splits = out.splits.filter((s) => s && typeof s.name === "string" && typeof s.query === "string"); if (out.keys) for (const [k, v] of Object.entries(out.keys)) if (typeof v !== "string" || v.length > 12) delete out.keys[k]; if (out.acctOrder) out.acctOrder = out.acctOrder.filter((x) => typeof x === "string"); if (out.acctNames) out.acctNames = Object.fromEntries(Object.entries(out.acctNames).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [k, v.trim().slice(0, 40)])); if (out.acctColors) out.acctColors = Object.fromEntries(Object.entries(out.acctColors).filter(([, v]) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v)).map(([k, v]) => [k, v.toLowerCase()])); return out; }
+function normalizePrefs(p) { const out = { ...p }; for (const k of ["setAside", "knownSenders", "priorityThreads", "snippets", "splits", "muted", "replyLater", "acctOrder", "ownRows", "inboxOff", "countOff", "hubLabels"]) if (!Array.isArray(out[k])) delete out[k]; for (const k of ["ownRows", "inboxOff", "countOff"]) if (out[k]) out[k] = out[k].filter((x) => typeof x === "string").map((x) => x.toLowerCase()); for (const k of ["acctNames", "acctColors", "swipes", "signatures", "catOverrides", "keys", "mutedAt", "renames", "notifyByAccount", "followDone", "rsvp"]) if (!out[k] || typeof out[k] !== "object" || Array.isArray(out[k])) delete out[k]; for (const k of ["notify", "gatekeeper", "compose"]) if (typeof out[k] !== "string") delete out[k]; for (const k of ["openInChrome", "groupByDay", "showDupes", "groupSenders", "splitDomains", "followUps", "logos"]) if (out[k] !== undefined && typeof out[k] !== "boolean") delete out[k]; if (out.snippets) out.snippets = out.snippets.filter((s) => s && typeof s.name === "string" && typeof s.text === "string"); if (out.splits) out.splits = out.splits.filter((s) => s && typeof s.name === "string" && typeof s.query === "string"); if (out.keys) for (const [k, v] of Object.entries(out.keys)) if (typeof v !== "string" || v.length > 12) delete out.keys[k]; if (out.acctOrder) out.acctOrder = out.acctOrder.filter((x) => typeof x === "string"); if (out.acctNames) out.acctNames = Object.fromEntries(Object.entries(out.acctNames).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [k, v.trim().slice(0, 40)])); if (out.acctColors) out.acctColors = Object.fromEntries(Object.entries(out.acctColors).filter(([, v]) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v)).map(([k, v]) => [k, v.toLowerCase()])); return out; }
 state.keep = new Set(); state.focus = null; state.lastChecked = null; state.bulkLog = [];
-const KEY_DEFAULTS = { next: "j", prev: "k", open: "Enter", archive: "e", trash: "#", star: "s", unread: "u", snooze: "h", reply: "r", replyall: "a", forward: "f", compose: "c", search: "/", select: "x", palette: "k", mute: "m", unsubscribe: "!", replylater: "l", aside: "g", back: "Escape", readnext: "n", selectall: "A", fromhere: "X" };
+const KEY_DEFAULTS = { next: "j", prev: "k", open: "Enter", archive: "e", trash: "#", star: "s", unread: "u", snooze: "h", reply: "r", replyall: "a", forward: "f", compose: "c", search: "/", select: "x", palette: "k", mute: "m", unsubscribe: "!", replylater: "l", aside: "g", back: "Escape", readnext: "n", selectall: "A", fromhere: "X", label: "L", move: "v" };
 const keyFor = (action) => (prefs().keys || {})[action] || KEY_DEFAULTS[action];
 const hint = (action) => { const k = keyFor(action); return k && k.length <= 2 ? ` <span class="kb">${esc(k)}</span>` : (k === "Enter" ? " ⏎" : ""); };
 async function setPref(k, v) { state.prefs[k] = v; try { await api("/api/prefs", { method: "PUT", body: JSON.stringify({ [k]: v }) }); } catch (e) { toast(e.message); } }
@@ -123,7 +127,7 @@ const isPriority = (t) => senderRule(t.fromAddr, t.account)?.action === "priorit
 const isNewSender = (t) => prefs().gatekeeper === "top" && viewBox() === "inbox" && !t.out && !!t.fromAddr && state.pendingSenders.has(t.fromAddr) && !senderRule(t.fromAddr, t.account) && !state.me.identities.some((i) => i.email === t.fromAddr) && !state.gmail.some((g) => g.email === t.fromAddr);
 // Follow-up suggestions, as Apple Mail's: "If you send a message and don't receive a response in 3 days, the sent
 // email automatically resurfaces to the top of your inbox to help you remember to follow up." Only mail that asks for something (a
-// question, "let me know", "can you"...) of someone else, never a no-reply address or yourself; three to fourteen days old; Done sets it
+// question, "let me know", "can you" ...) of someone else, never a no-reply address or yourself; three to fourteen days old; Done sets it
 // aside until you write in that conversation again (followDone holds the message it was dismissed at). Apple's users found theirs
 // raising mail that wanted no answer, so a thank-you or "sounds good" is never raised, nor a "please go to Settings" answering someone
 // (a bare "please" raised that one in the user's own Sent: four of thirteen raised then, each one waiting on an answer).
@@ -187,9 +191,20 @@ const domainOf = (addr) => (String(addr || "").split("@")[1] || "").toLowerCase(
 // The letterhead: the hub frames a send from an address on one of these domains unless the draft says plain. The box
 // shows only for such a From, on by default each time the composer or the reply box opens.
 const brandFor = (addr) => ((state.me && state.me.brands) || []).includes(domainOf(addr));
-function syncBrand(sel) { const l = $(sel === "#cfrom" ? "#cbrandl" : "#rbrandl"); if (!l) return; const on = brandFor($(sel).value); l.style.display = on ? "" : "none"; if (on) l.querySelector("input").checked = true; }
+// A brand the hub lists in brands_off has its letterhead off unless asked for: the box shows unticked, and a send with
+// it ticked says so (letterhead: true), since the hub frames that brand's mail only then.
+const brandOff = (addr) => ((state.me && state.me.brands_off) || []).includes(domainOf(addr));
+function syncBrand(sel) { const l = $(sel === "#cfrom" ? "#cbrandl" : "#rbrandl"); if (!l) return; const on = brandFor($(sel).value); l.style.display = on ? "" : "none"; if (on) l.querySelector("input").checked = !brandOff($(sel).value); }
 const noLetterhead = (sel) => { const l = $(sel === "#cfrom" ? "#cbrandl" : "#rbrandl"); return l && l.style.display !== "none" && !l.querySelector("input").checked ? true : undefined; };
-const hubDomains = () => [...new Set(state.me.identities.map((i) => domainOf(i.email)).filter(Boolean))].sort();
+const withLetterhead = (sel) => { const l = $(sel === "#cfrom" ? "#cbrandl" : "#rbrandl"); return l && l.style.display !== "none" && l.querySelector("input").checked ? true : undefined; };
+// a saved draft's box: as it was left (plain: unticked, letterhead: ticked), else the brand's default
+const restoreBrand = (box, c) => { if (!box) return; if (c.plain) box.checked = false; else if (c.letterhead) box.checked = true; };
+// The hub's domains: those with an address to send from, and every domain the hub takes mail for (DOMAINS, sent as me.domains), so a
+// domain with no sending address, such as domain9.example's one-off broker addresses, is listed and can have its own row.
+const hubDomains = () => [...new Set([...state.me.identities.map((i) => domainOf(i.email)), ...(Array.isArray(state.me.domains) ? state.me.domains : []).map((d) => String(d).toLowerCase())].filter(Boolean))].sort();
+// A domain kept out of the main Inbox (its mail stays on its own row, in search, Sent, Archive and Trash), or out of the badge and the
+// Inbox numbers (still counted on its own row). Only the hub's domain mail: Gmail and work mail are their own accounts.
+const domOff = (k, t) => { const l = (state.prefs || {})[k]; return Array.isArray(l) && l.length > 0 && ownerOf(t) === "hub" && l.includes(domainOf(t.identity)); };
 // The domains given a sidebar row of their own; the rest stay together under the Domains entry. It was all or nothing
 // (splitDomains), which still means every domain. Asked for every row of a list, so the answer is kept until the prefs
 // or the addresses change (new arrays, or a push that changes the addresses' length).
@@ -304,15 +319,15 @@ const hub = {
     const to = (() => { try { return JSON.parse(l.to_addrs || "[]").map((a) => a.address).join(", "); } catch (_) { return ""; } })();
     return { key: `hub|${t.id}`, account: "hub", kind: "hub", id: t.id, msgIds: (t.msg_ids || []).map((x) => String(x).replace(/^<|>$/g, "")), subject: l.subject || "(no subject)", snippet: l.snippet || "", from, fromAddr: out ? l.identity : lc(l.from_addr), fromName: out ? "You" : (l.from_name || nameOf(l.from_addr)), to, identity: l.identity || "", out, date: Date.parse(l.created_at || t.last_message_at) || 0, unread: !!t.unread, starred: !!t.starred, state: t.state, labels, cat: t.category || categorize({ from: l.from_addr || "" }), count: t.message_count || 1, lastMsgId: l.id, unsub: uh.list_unsubscribe || (!out && l.list_unsubscribe) || "", unsubPost: uh.list_unsubscribe_post || (!out && l.list_unsubscribe_post) || "", unsubKnown: true, msgIdHdr: (l.message_id || "").replace(/^<|>$/g, ""), hasAtt: !!t.has_att, sentOnly: t.has_in === 0, hasOut: t.has_out === 1, proven: !out && l.proven === 1 };
   },
-  async list(box, q) { const d = await api(`/api/threads?limit=200&box=${box}${q ? "&q=" + encodeURIComponent(q) : ""}`); const rows = d.threads.map((t) => this.norm(t)); state.pageTokens[`hub|${box}|${q || ""}`] = rows.length >= 200 ? { before: d.threads[d.threads.length - 1].last_message_at } : null; return rows; },
-  async more(box, q) { const k = `hub|${box}|${q || ""}`; const pt = state.pageTokens[k]; if (!pt) return []; const d = await api(`/api/threads?limit=200&box=${box}&before=${encodeURIComponent(pt.before)}${q ? "&q=" + encodeURIComponent(q) : ""}`); state.pageTokens[k] = d.threads.length >= 200 ? { before: d.threads[d.threads.length - 1].last_message_at } : null; return d.threads.map((t) => this.norm(t)); },
+  async list(box, q) { const d = await api(`/api/threads?limit=200&box=${encodeURIComponent(box)}${q ? "&q=" + encodeURIComponent(q) : ""}`); const rows = d.threads.map((t) => this.norm(t)); state.pageTokens[`hub|${box}|${q || ""}`] = rows.length >= 200 ? { before: d.threads[d.threads.length - 1].last_message_at } : null; return rows; },
+  async more(box, q) { const k = `hub|${box}|${q || ""}`; const pt = state.pageTokens[k]; if (!pt) return []; const d = await api(`/api/threads?limit=200&box=${encodeURIComponent(box)}&before=${encodeURIComponent(pt.before)}${q ? "&q=" + encodeURIComponent(q) : ""}`); state.pageTokens[k] = d.threads.length >= 200 ? { before: d.threads[d.threads.length - 1].last_message_at } : null; return d.threads.map((t) => this.norm(t)); },
   // keep_unread: a prefetch, an undo's check or the feed reading a conversation is not the user opening it. GET marks it read on the
   // hub otherwise, so unopened mail turned read within a sync and the work mailbox never learned.
   // openThread marks it read itself, through the queue.
   async thread(id) { return this.normalize(await api("/api/threads/" + id + "?keep_unread=1")); },
   // A sent message's `from` is the From it went out with, "Name <address>"; it was "You (<address>)", which a reply's
   // "On …, X wrote:" line and a forward's "From:" line would have carried to the recipient.
-  normalize(d) { return { thread: d.thread, messages: d.messages.map((m) => ({ id: m.id, from: m.direction === "out" ? (m.from_name ? `${m.from_name} <${m.identity}>` : m.identity) : (m.from_name ? `${m.from_name} <${m.from_addr}>` : m.from_addr), fromAddr: m.direction === "out" ? m.identity : lc(m.from_addr), to: (m.to_addrs || []).map((a) => a.address).join(", "), cc: (m.cc_addrs || []).map((a) => a.address).join(", "), date: Date.parse(m.created_at), subject: m.subject, text: m.body_text, html: m.body_html, out: m.direction === "out", identity: m.identity, replyTo: m.reply_to, authResults: m.auth_results || null, attachments: (m.attachments || []).map((a) => ({ id: a.id, name: a.filename, size: a.size_bytes, mime: a.content_type || "", disposition: a.disposition || "", cid: a.content_id, url: "/api/att/" + a.id })), msgIdHdr: (m.message_id || "").replace(/^<|>$/g, ""), refs: m.refs, labels: JSON.parse(m.labels || "[]"), gmailCopy: m.gmail_copy, lockKept: !!m.lock_kept, lockRoot: m.lock_root || null, lockClaim: m.lock_claim || null })) }; },
+  normalize(d) { return { thread: d.thread, messages: d.messages.map((m) => ({ id: m.id, from: m.direction === "out" ? (m.from_name ? `${m.from_name} <${m.identity}>` : m.identity) : (m.from_name ? `${m.from_name} <${m.from_addr}>` : m.from_addr), fromAddr: m.direction === "out" ? m.identity : lc(m.from_addr), to: (m.to_addrs || []).map((a) => a.address).join(", "), cc: (m.cc_addrs || []).map((a) => a.address).join(", "), date: Date.parse(m.created_at), subject: m.subject, text: m.body_text, html: m.body_html, out: m.direction === "out", identity: m.identity, replyTo: m.reply_to, authResults: m.auth_results || null, attachments: (m.attachments || []).map((a) => ({ id: a.id, name: a.filename, size: a.size_bytes, mime: a.content_type || "", disposition: a.disposition || "", cid: a.content_id, url: "/api/att/" + a.id })), msgIdHdr: (m.message_id || "").replace(/^<|>$/g, ""), refs: m.refs, labels: JSON.parse(m.labels || "[]"), gmailCopy: m.gmail_copy, lockKept: !!m.lock_kept, lockRoot: m.lock_root || null, lockClaim: m.lock_claim || null, list: !!m.listed })) }; },
   async put(t, from, to) { const p = {}; if (to.state !== from.state) p.state = to.state; if (!!to.unread !== !!from.unread) p.unread = !!to.unread; if (to.starred !== undefined && !!to.starred !== !!from.starred) p.starred = !!to.starred; if (Object.keys(p).length) return api("/api/threads/" + t.id, { method: "PATCH", body: JSON.stringify(p) }); },
   async act(t, action) {
     if (action === "purge") return api("/api/threads/" + t.id, { method: "DELETE" });
@@ -331,9 +346,11 @@ async function gapi(email, path, o = {}) {
   const r = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/" + path, { ...o, signal: netSignal(o), headers: { authorization: "Bearer " + at, ...(o.body ? { "content-type": "application/json" } : {}) } });
   perf.netCall("gmail " + path.replace(/\/[A-Za-z0-9_-]{8,}/g, "/:id").split("&")[0], Number(r.headers.get("content-length")) || 0);
   if (r.status === 401) { gmailTokens.delete(email); }
-  if (r.status === 429) { gmailCooldown.set(email, Date.now() + 61000); }
   const j = await r.json().catch((e) => { if (aborted(e)) throw e; return {}; });
-  if (!r.ok) throw Object.assign(new Error(r.status === 429 ? "Gmail is rate-limiting this account; the sync is paused for a minute and the action retries by itself" : ((j.error && j.error.message) || r.statusText)), { status: r.status });
+  // A 403 for rate is a 429 to everything above: the queue retried 429 and rolled a 403 back as refused.
+  const limited = !r.ok && gmailRateLimited(r.status, j);
+  if (limited) gmailCooldown.set(email, Date.now() + 61000);
+  if (!r.ok) throw Object.assign(new Error(limited ? "Gmail is rate-limiting this account; the sync is paused for a minute and the action retries by itself" : ((j.error && j.error.message) || r.statusText)), { status: limited ? 429 : r.status, ...(limited && r.status !== 429 ? { gmailStatus: r.status } : {}) });
   return j;
 }
 const hv = (m, n) => (((m || {}).payload || {}).headers || []).find((x) => lc(x.name) === lc(n))?.value || "";
@@ -387,7 +404,7 @@ function gmailAdapter(email) {
         const attachments = parts.filter((p) => p.filename && p.body?.attachmentId).map((p) => ({ id: p.body.attachmentId, name: p.filename, size: p.body.size, cid: (p.headers || []).find((h) => lc(h.name) === "content-id")?.value, mime: p.mimeType, msgId: m.id, url: `/api/gmail/att/${encodeURIComponent(email)}/${m.id}/${p.body.attachmentId}?mime=${encodeURIComponent(p.mimeType || "")}` }));
         const calPart = parts.find((p) => /^(text\/calendar|application\/ics)/i.test(p.mimeType || "")), calendar = calPart ? (calPart.body?.data ? { data: dec(calPart) } : calPart.body?.attachmentId ? { attId: calPart.body.attachmentId, msgId: m.id } : null) : null;   // an invitation
         const from = hv(m, "From"); const out = (m.labelIds || []).includes("SENT");
-        return { id: m.id, calendar, authResults: ((m.payload || {}).headers || []).filter((x) => lc(x.name) === "authentication-results").map((x) => x.value), from: out ? from || email : from, fromAddr: out ? email : addrOf(from), to: hv(m, "To"), cc: hv(m, "Cc"), date: Number(m.internalDate) || 0, subject: hv(m, "Subject"), text, html: html || (m.payload?.mimeType === "text/html" && m.payload?.body?.data ? b64u.decToStr(m.payload.body.data) : ""), out, identity: email, replyTo: hv(m, "Reply-To"), attachments, msgIdHdr: (hv(m, "Message-ID") || "").replace(/^<|>$/g, ""), refs: hv(m, "References"), inReplyTo: hv(m, "In-Reply-To"), labels: m.labelIds || [], threadId: th.id, unsub: hv(m, "List-Unsubscribe"), unsubPost: hv(m, "List-Unsubscribe-Post") };
+        return { id: m.id, calendar, authResults: ((m.payload || {}).headers || []).filter((x) => lc(x.name) === "authentication-results").map((x) => x.value), from: out ? from || email : from, fromAddr: out ? email : addrOf(from), to: hv(m, "To"), cc: hv(m, "Cc"), date: Number(m.internalDate) || 0, subject: hv(m, "Subject"), text, html: html || (m.payload?.mimeType === "text/html" && m.payload?.body?.data ? b64u.decToStr(m.payload.body.data) : ""), out, identity: email, replyTo: hv(m, "Reply-To"), attachments, msgIdHdr: (hv(m, "Message-ID") || "").replace(/^<|>$/g, ""), refs: hv(m, "References"), inReplyTo: hv(m, "In-Reply-To"), labels: m.labelIds || [], threadId: th.id, unsub: hv(m, "List-Unsubscribe"), unsubPost: hv(m, "List-Unsubscribe-Post"), list: !!(hv(m, "List-Id") || hv(m, "List-Unsubscribe")) };
       });
       return { thread: { id: th.id }, messages, ...(lens ? { binnedView: true, others: live.length } : {}) };
     },
@@ -466,7 +483,13 @@ function buildMime(d) {
   let body;
   if (files.length) {
     body = `Content-Type: multipart/mixed; boundary="${boundary}"${nl}${nl}--${boundary}${nl}${core}${nl}`;
-    for (const a of files) body += `--${boundary}${nl}Content-Type: ${a.type || "application/octet-stream"}; name="${a.filename}"${nl}Content-Disposition: attachment; filename="${a.filename}"${nl}Content-Transfer-Encoding: base64${nl}${nl}${a.content.replace(/(.{76})/g, "$1" + nl)}${nl}`;
+    for (const a of files) {
+      // A message attached as itself (Forward as attachment): RFC 2046 5.2.1 permits no encoding but 7bit, 8bit or binary for a
+      // message/rfc822 body, so a 7-bit one goes as it is; any other goes as a file (application/octet-stream, its .eml name kept).
+      let seven = null, type = a.type || "application/octet-stream";
+      if (/^message\/rfc822$/i.test(type)) { try { const bin = atob(a.content); if (!/[^\x00-\x7f]/.test(bin) && !/[^\r\n]{999}/.test(bin)) seven = bin.replace(/\r?\n/g, nl); } catch (_) {} if (seven === null) type = "application/octet-stream"; }
+      body += `--${boundary}${nl}Content-Type: ${type}; name="${a.filename}"${nl}Content-Disposition: attachment; filename="${a.filename}"${nl}` + (seven !== null ? `Content-Transfer-Encoding: 7bit${nl}${nl}${seven}${nl}` : `Content-Transfer-Encoding: base64${nl}${nl}${a.content.replace(/(.{76})/g, "$1" + nl)}${nl}`);
+    }
     body += `--${boundary}--${nl}`;
   } else body = core;
   const raw = hdr.join(nl) + nl + body;
@@ -612,8 +635,8 @@ async function refresh({ silent = false, accounts = null } = {}) {
     let hubPending = want.some((a) => a.id === "hub"), held = false, painted = false;
     const paintEarly = () => {
       if (hubPending) { held = true; return; }
-      held = false; dropStalePrerenders(); applyMuted(); render(); updateBadge();
-      if (!painted) { painted = true; perf.record("refresh:first-paint", performance.now() - tRefresh); }
+      held = false; dropStalePrerenders(); applyMuted();
+      arrive(() => { if (!painted) { painted = true; perf.record("refresh:first-paint", performance.now() - tRefresh); } });   // with every other arrival close by
     };
     const hubDone = (changed) => { hubPending = false; if (changed || held) paintEarly(); };
     const results = await Promise.all(want.map(async (a) => {
@@ -639,7 +662,7 @@ async function refresh({ silent = false, accounts = null } = {}) {
     const pMuted = performance.now(); perf.record("refresh:phase:muted", pMuted - pIndex);
     // Split three ways, plus the frame that follows: on my Mac this phase reads a steady 300-340 ms while render() alone
     // costs ~20 ms in a system-WebKit harness with the same 4,485 conversations and 92 sender rules. These say where it goes.
-    const r0 = performance.now(); render(); const r1 = performance.now(); updateBadge(); const r2 = performance.now(); checkVersion(); const r3 = performance.now();
+    const r0 = performance.now(); if (arrival.first) arriveFlush(); else render(); const r1 = performance.now(); updateBadge(); const r2 = performance.now(); checkVersion(); const r3 = performance.now();
     perf.record("refresh:render:list", r1 - r0); perf.record("refresh:render:badge", r2 - r1); perf.record("refresh:render:version", r3 - r2);
     requestAnimationFrame(() => perf.record("refresh:render:to-frame", performance.now() - r0));   // style, layout and paint included
     const pRender = performance.now(); perf.record("refresh:phase:render", pRender - pMuted);
@@ -675,6 +698,13 @@ function searchPasses(t, s, hit) {
   if ((st === "trash" || st === "spam") && !s.in.some((v) => v === "trash" || v === "spam" || v === "anywhere")) return false;
   if (!s.in.every((v) => IN[v]) || s.notIn.some((v) => (v === "trash" ? st === "trash" : IN[v]))) return false;
   if (s.want.some((w) => (w === "unread" && !t.unread) || (w === "read" && t.unread) || (w === "starred" && !t.starred) || (w === "unstarred" && t.starred))) return false;
+  // label: is this device's too, which carries a label put on or taken off here before the server has it. A Gmail account whose labels
+  // are not read yet leaves it to the server's match.
+  if (s.labels.length || s.notLabels.length) {
+    const names = labelNamesOf(t);
+    if (!names) { if (!hit) return false; }
+    else { const ks = new Set(names.map(labelKey)); if (!s.labels.every((v) => ks.has(labelKey(v))) || s.notLabels.some((v) => ks.has(labelKey(v)))) return false; }
+  }
   if (hit) return true;
   if ((s.want.includes("att") && !t.hasAtt) || (s.want.includes("noatt") && t.hasAtt)) return false;
   return !(s.after != null && (t.date || 0) < s.after) && !(s.before != null && (t.date || 0) >= s.before);
@@ -714,6 +744,8 @@ function visibleThreads() {
   // after the three lists above, which start over from every conversation: before them, one account's Set aside showed every account's
   if (v.account) { rows = rows.filter((t) => inAccount(t, v.account)); leftOut = leftOut.filter((t) => inAccount(t, v.account)); }
   if (v.dom && !q) rows = rows.filter((t) => domainOf(t.identity) === v.dom);   // one domain's chip in the business inbox
+  // the main Inbox, its kinds and Unread leave out the domains switched out of it; their own row, a search and the other boxes keep them
+  if (!v.account && !q && !v.dom && (box === "unread" || (box === "inbox" && !["aside", "replylater"].includes(v.kind)))) rows = rows.filter((t) => !domOff("inboxOff", t));
   if (!q && CATS[v.kind]) rows = rows.filter((t) => catOf(t) === v.kind);
   if (!p.showDupes) { rows = rows.filter((t) => !isHubCopy(t)); leftOut = leftOut.filter((t) => !isHubCopy(t)); }
   visibleThreads.leftOut = { trash: leftOut.some((t) => t.state === "trash"), spam: leftOut.some((t) => t.state === "spam") };
@@ -777,7 +809,9 @@ async function mirrorHubCopies() {
 }
 // Unread in the inbox, by sidebar entry: the Domains entry counts only the domains without a row of their own.
 // A conversation set aside is not in the inbox's list, so it is not in its count either, nor in the app's badge.
-function counts() { const c = { inbox: 0, personal: 0, notifications: 0, newsletters: 0, unread: 0, acct: {} }; const aside = new Set(prefs().setAside || []); for (const t of state.threads.values()) { if (unreadListed(t)) c.unread++; if (t.state !== "inbox" || !t.unread) continue; if (isHubCopy(t) || aside.has(t.key)) continue; c.inbox++; c[catOf(t)] = (c[catOf(t)] || 0) + 1; const k = sideIdOf(t); c.acct[k] = (c.acct[k] || 0) + 1; } return c; }
+function counts() { const c = { inbox: 0, personal: 0, notifications: 0, newsletters: 0, unread: 0, acct: {} }; const aside = new Set(prefs().setAside || []); for (const t of state.threads.values()) { const off = domOff("countOff", t); if (unreadListed(t) && !off) c.unread++; if (t.state !== "inbox" || !t.unread) continue; if (isHubCopy(t) || aside.has(t.key)) continue; const k = sideIdOf(t);
+    if (off) { if (k.startsWith("hub:")) c.acct[k] = (c.acct[k] || 0) + 1; continue; }   // a domain left out of the numbers counts only on its own row
+    c.inbox++; c[catOf(t)] = (c[catOf(t)] || 0) + 1; c.acct[k] = (c.acct[k] || 0) + 1; } return c; }
 // ---------- notifications: a conversation you have handled must not stay in the Android shade (Spark's behaviour) ----------
 // Three layers, in falling order of cost. (a) This device, instantly and offline: close the notification whose tag is this thread.
 // (b) This device while the app was closed: the service worker re-checks IndexedDB when the next push arrives and sweeps what is
@@ -976,8 +1010,15 @@ function renderNav() {
     h += `<a class="${v.kind === "scheduled" ? "on" : ""}" data-view="scheduled">${ico("scheduled")}Snoozes & reminders<span class="n">${state.schedules.length || ""}</span></a>`;
     for (const sp of prefs().splits) h += `<a data-split="${esc(sp.name)}" class="${v.split === sp.name ? "on" : ""}">${ico("filter")}${esc(sp.name)}</a>`;
   }
+  // Labels: those holding mail, or made here; a tap lists the label's mail on every account, as a search of it.
+  const labs = labelList().filter((l) => l.n > 0 || (prefs().hubLabels || []).some((x) => labelKey(x) === labelKey(l.name))), lv = labelKey(labelView());
+  if (labs.length) {
+    const lo = navOpen().has("labels");
+    h += `<a class="more${lv && !lo ? " on" : ""}" data-labels="1" role="button" aria-expanded="${lo}">${ico("tag")}Labels<span class="exp${lo ? " open" : ""}" data-exp="labels" aria-hidden="true">${ico("chevron")}</span></a>`;
+    if (lo) for (const l of labs) h += `<a data-label="${esc(l.name)}" class="${lv && labelKey(l.name) === lv ? "on" : ""}" style="padding-left:18px">${ico("tag")}${esc(l.name)}</a>`;
+  }
   $("#nav").innerHTML = h;
-  $$("#nav a").forEach((a) => a.onclick = () => { if (a.dataset.more) { setNavOpen("more", !navOpen().has("more")); return renderNav(); } if (a.dataset.split) return runSplit(prefs().splits.find((s) => s.name === a.dataset.split)); setView(a.dataset.view, a.dataset.account || null); });
+  $$("#nav a").forEach((a) => a.onclick = () => { if (a.dataset.more) { setNavOpen("more", !navOpen().has("more")); return renderNav(); } if (a.dataset.labels) { setNavOpen("labels", !navOpen().has("labels")); return renderNav(); } if (a.dataset.label) return runLabel(a.dataset.label); if (a.dataset.split) return runSplit(prefs().splits.find((s) => s.name === a.dataset.split)); setView(a.dataset.view, a.dataset.account || null); });
   $$("#nav [data-exp]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); setNavOpen(b.dataset.exp, !navOpen().has(b.dataset.exp)); renderNav(); });
 }
 // Unread and every folder list each account under them, as Inbox does: an arrow on the row opens the list, and a tap on an account
@@ -1128,7 +1169,85 @@ function followBox(fu) {
   });
   return box;
 }
-function render() {
+// ---------- new mail arrives as one moment ----------
+// Every source of new mail redrew the list for itself: each conversation a notification brought (acceptStash, one call per mail on the
+// Mac and Windows apps, which hand them over one after another), each account as its sync finished, the hub's
+// delta, the phone's resume. Ten unseen mails came in as ten redraws in a fraction of a second, the whole list jumping each time
+// (reported 2026-12-29). Arrivals now ask through arrive():
+//  - requests close together are drawn once: ARRIVE_QUIET after the last, never later than ARRIVE_MAX after the first;
+//  - the rows on screen glide to their new places and the new ones fade in (none of it with reduced motion, or out of sight);
+//  - nothing moves under a finger on the list, a mouse moving over it, or a scroll in progress: the arrival waits, at most
+//  ARRIVE_HOLD_MAX, so a tap never lands on a row that slid into its place a moment before;
+//  - a list scrolled down keeps its place (render's anchor) and says how many arrived above it; the pill takes you to the top.
+const ARRIVE_QUIET = 100, ARRIVE_MAX = 500, ARRIVE_HOLD_MAX = 4000, ARRIVE_MS = 260, ARRIVE_EASE = "cubic-bezier(.2,.8,.2,1)";
+const arrival = { timer: 0, first: 0, down: false, touchUntil: 0, mouseUntil: 0, drawn: [] };
+const motionOK = () => !document.hidden && !(typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+function arrive(onDrawn) {
+  const now = performance.now(); if (!arrival.first) arrival.first = now;
+  if (typeof onDrawn === "function") arrival.drawn.push(onDrawn);
+  clearTimeout(arrival.timer);
+  // An empty list (the first paint of a cold start) has nothing to push around: it is drawn at once, as fast as before.
+  if (!render.drawnKeys?.size) return arriveFlush();
+  arrival.timer = setTimeout(arriveFlush, Math.max(0, Math.min(ARRIVE_QUIET, arrival.first + ARRIVE_MAX - now)));
+}
+function arriveHeld() {
+  const now = performance.now(), atTop = ($("#threads")?.scrollTop || 0) < 1;
+  return arrival.down || activeGestures.size > 0 || !!state.selecting || now < arrival.touchUntil || (lastListScroll > 0 && now - lastListScroll < 150) || (atTop && now < arrival.mouseUntil);
+}
+function arriveFlush() {
+  clearTimeout(arrival.timer); arrival.timer = 0;
+  if (!arrival.first) return;
+  if (arriveHeld() && performance.now() - arrival.first < ARRIVE_HOLD_MAX) { arrival.timer = setTimeout(arriveFlush, 120); return; }
+  const drawn = arrival.drawn.splice(0);
+  render({ arrive: true }); updateBadge();
+  for (const f of drawn) { try { f(); } catch (_) {} }   // what asked to know it was drawn (the first-paint timer), right after the render
+}
+// The waiting arrival is drawn by this render: nothing is left waiting.
+function arriveTake() { clearTimeout(arrival.timer); arrival.timer = 0; arrival.first = 0; }
+// Where every row on screen sits before the redraw, so each can start the glide from there. Rows are in order: the walk stops below.
+function arriveBefore(el, motion) {
+  const keys = new Set(); for (const d of el.children) if (d.dataset.key) keys.add(d.dataset.key);
+  const pos = new Map(), byKey = new Map(); if (!motion) return { keys, pos, byKey };
+  const box = el.getBoundingClientRect();
+  for (const d of el.children) { const r = d.getBoundingClientRect(); if (r.top >= box.bottom) break; if (r.bottom <= box.top) continue; pos.set(d, r.top); if (d.dataset.key) byKey.set(d.dataset.key, r.top); }
+  return { keys, pos, byKey };
+}
+// After it: a row that was on screen glides from where it was (its own node, or the node that replaced it); one that was not fades in.
+// A row pushed off the bottom glides out instead of vanishing. Boxes without a key (new senders, follow-ups) are left as they are.
+function arriveMotion(el, f) {
+  const box = el.getBoundingClientRect(), slide = [], enter = [];
+  for (const d of el.children) {
+    const r = d.getBoundingClientRect(); if (r.top >= box.bottom) break; if (r.bottom <= box.top) continue;
+    if (d.style.transform) continue;   // a row a swipe is holding
+    const was = f.pos.has(d) ? f.pos.get(d) : d.dataset.key ? f.byKey.get(d.dataset.key) : undefined;
+    if (was === undefined) { if (d.dataset.key || d.className === "day") enter.push(d); }
+    else if (Math.abs(was - r.top) >= 1) slide.push([d, was - r.top]);
+  }
+  for (const [d, top] of f.pos) if (d.isConnected && !d.style.transform) { const r = d.getBoundingClientRect(); if (r.top >= box.bottom && Math.abs(top - r.top) >= 1) slide.push([d, top - r.top]); }
+  if (!enter.length && !slide.length) return 0;
+  for (const [d, dy] of slide) d.animate([{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }], { duration: ARRIVE_MS, easing: ARRIVE_EASE });
+  for (const d of enter) d.animate([{ opacity: 0, transform: "translateY(-8px)" }, { opacity: 1, transform: "translateY(0)" }], { duration: ARRIVE_MS, delay: 60, easing: ARRIVE_EASE, fill: "backwards" });
+  return enter.length + slide.length;
+}
+// Scrolled down, the place is kept and the arrivals above it are counted; at the top, or in another list, there is nothing to say.
+function newPill(n) {
+  const b = $("#newpill"); if (!b) return; newPill.n = n;
+  if (!n) { b.classList.remove("on"); return; }
+  b.textContent = `↑ ${n} new`; b.style.top = ($("#threads").offsetTop + 10) + "px"; b.classList.add("on");
+}
+{
+  const el = $("#threads");
+  el?.addEventListener("pointerdown", () => { arrival.down = true; for (const a of el.getAnimations?.({ subtree: true }) || []) a.finish(); }, { capture: true, passive: true });
+  const up = () => { if (arrival.down) { arrival.down = false; arrival.touchUntil = performance.now() + 350; } };
+  addEventListener("pointerup", up, true); addEventListener("pointercancel", up, true);
+  el?.addEventListener("pointermove", (e) => { if (e.pointerType !== "touch") arrival.mouseUntil = performance.now() + 1000; }, { passive: true });
+  el?.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") arrival.mouseUntil = 0; });
+  el?.addEventListener("scroll", () => { if (newPill.n && el.scrollTop < 4) newPill(0); }, { passive: true });
+  $("#newpill")?.addEventListener("click", () => { el.scrollTo({ top: 0, behavior: motionOK() ? "smooth" : "auto" }); newPill(0); });
+}
+function render(o) {
+  const arriving = !!(o && o.arrive === true);
+  if (arriving) arriveTake();
   if (state.view.kind === "drafts" && !state.search) return renderDrafts();   // its own list; a search shows its results
   renderGen++; for (const r of [...activeGestures]) { try { r(false); } catch (_) {} } activeGestures.clear();
   // WebKit (the Mac app's WKWebView) drops a scroller to the top the moment its children are cleared below; Chromium keeps the offset.
@@ -1140,6 +1259,9 @@ function render() {
   // are sized from an estimate, so the same scrollTop showed rows ~1,100 px away after a refresh deep in the list. Putting that row back
   // on the same pixel is right in both engines; the raw offset is the fallback when the row itself is gone.
   const anchor = keepTop !== null ? topVisibleRow(listEl) : null;
+  // An arrival into the same list remembers what was on screen; the list is measured only where it can be seen.
+  const arrived = arriving && keepTop !== null ? arriveBefore(listEl, motionOK() && listEl.offsetParent !== null) : null;
+  if (keepTop === null) newPill(0);
   // AT THE TOP, the top is the place (back in the app, the newest mail was above the view).
   // Keeping the top row on its pixel there pushed whatever had just arrived above it out of view; the list now stays at the top, and
   // only a list scrolled down keeps its row.
@@ -1151,7 +1273,12 @@ function render() {
     else if (listEl.scrollTop !== keepTop) listEl.scrollTop = keepTop;
   };
   const pt0 = performance.now(); renderNav(); renderChips(); syncTabbar(); const pt1 = performance.now();
-  const rows = visibleThreads(); const el = listEl; const pt2 = performance.now();
+  let rows = visibleThreads(); const el = listEl;
+  // While an arrival waits (gathering the rest of a burst, or held by a finger or a scroll), any other redraw of the same list (an
+  // action, older mail loading, a snippet) still draws every change to what it shows, but conversations it did not show stay out until
+  // the arrival draws them: one change for the burst, with its motion, and nothing new moving in under the finger.
+  if (!arriving && arrival.first && keepTop !== null && render.drawnKeys) rows = rows.filter((t) => render.drawnKeys.has(t.key));
+  render.drawnKeys = new Set(rows.map((t) => t.key)); const pt2 = performance.now();
   // The same list re-rendering (every refresh, most actions) REUSES the nodes of rows whose markup did not change, and builds only the
   // rest. Clearing and rebuilding every row cost ~90 ms on a phone-speed CPU for 240 rows, and the rebuilt rows lost their laid-out size:
   // where rows above the viewport skip layout the list moved under my eyes, and on WebKit the scroller even reset to the top.
@@ -1237,6 +1364,14 @@ function render() {
   }
   const pt3c = performance.now(); restoreTop();   // after every row and footer is in, so the old offset is not clamped against a list still being built
   if (syncRowEstimate(listEl)) restoreTop();
+  if (arrived) {
+    if (keepTop >= 1) {   // scrolled down: the place held still (restoreTop); count what arrived above it
+      const box = listEl.getBoundingClientRect(); let n = 0;
+      for (const d of listEl.children) { if (!d.dataset.key) continue; if (d.getBoundingClientRect().bottom > box.top + 1) break; if (!arrived.keys.has(d.dataset.key)) n++; }   // day headers are sticky: always in view, so skipped
+      if (n) newPill((newPill.n || 0) + n);
+    }
+    if (arrived.pos.size) arriveMotion(listEl, arrived);
+  }
   const pt4 = performance.now();   // the parts of a full render, recorded in the field (Settings -> Speed) so a slow one names its phase
   perf.record("render:nav", pt1 - pt0); perf.record("render:sort", pt2 - pt1); perf.record("render:rows", pt3 - pt2); perf.record("render:place", pt4 - pt3);
   perf.record("render:place:insert", pt3b - pt3); perf.record("render:place:footer", pt3c - pt3b); perf.record("render:place:restore", pt4 - pt3c);   // render:place was 36 ms on the Mac; which part
@@ -1361,7 +1496,7 @@ function inboxTag(t) {
 const INVISIBLE_RE = /[­͏؜ᅟᅠ឴឵᠋-᠏​-‏‪-‮⁠-⁯ㅤ﻿ﾠ]/g;
 const visibleText = (s) => String(s || "").replace(INVISIBLE_RE, "").replace(/\s+/g, " ").trim();
 const snipFill = new Map();   // thread key -> { stamp: the thread's newest message id when read, text }
-let snipTimer = 0; const snipRender = () => { clearTimeout(snipTimer); snipTimer = setTimeout(render, 60); };
+let snipTimer = 0; const snipRender = () => { if (arrival.first) return arrive(); clearTimeout(snipTimer); snipTimer = setTimeout(render, 60); };   // a snippet that came with new mail is drawn with it
 function newestText(t, msgs) {   // the text of the thread's newest message, only if it is the one the row's snippet is from
   let m = null; for (const x of msgs || []) if (x && (!m || (x.date || 0) >= (m.date || 0))) m = x;
   if (!m || (t.lastMsgId && m.id !== t.lastMsgId)) return "";
@@ -1384,7 +1519,7 @@ function rowHtml(t, p) {
       <div ${tileAttrs(t, who.key)}>${esc(who.initial.toUpperCase())}${isBiz(t) && logoShown(t) ? logoImg(t.fromAddr) : ""}<span class="chk">${ico("check")}</span></div>
       <div class="who"><span class="ud"></span><span style="overflow:hidden;text-overflow:ellipsis">${esc(who.label)}</span>${t.count > 1 ? `<span class="badge">${t.count}</span>` : ""}${isPriority(t) ? `<span class="lbl pri">priority</span>` : ""}${!t.out && state.pendingSenders.has(t.fromAddr) ? `<span class="badge" title="First time this address has written to you">new</span>` : ""}${p.setAside.includes(t.key) ? `<span class="badge">set aside</span>` : ""}${t._server ? `<span class="badge">server</span>` : ""}</div>
       <div class="when">${inboxTag(t)}<span class="tm">${when(t.date)}</span></div>
-      <div class="sub fx">${draftKeys().has(t.key) ? `<span class="drafttag">Draft</span>` : ""}<bdi>${esc(shownSubject(t))}</bdi> ${(t.labels || []).filter((x) => ["trademark-scam", "blocked", "over-budget", "removed-on-server", "locked-out"].includes(x)).map((x) => `<span class="lbl scam">${esc(x)}</span>`).join("")}${trashLens(t) ? `<span class="lbl">${t.binnedIds.length} in Trash</span>` : ""}${state.search && SEARCH_TAG[t.state] ? `<span class="lbl fold">${SEARCH_TAG[t.state]}</span>` : ""}${t.starred || t.hasAtt ? `<span class="ic">${t.starred ? ico("pin") : ""}${t.hasAtt ? `<span class="hasatt" role="img" aria-label="Has attachments" title="Has attachments">${ico("attach")}</span>` : ""}</span>` : ""}</div>
+      <div class="sub fx">${draftKeys().has(t.key) ? `<span class="drafttag">Draft</span>` : ""}<bdi>${esc(shownSubject(t))}</bdi> ${labelChips(t)}${(t.labels || []).filter((x) => ["trademark-scam", "blocked", "over-budget", "removed-on-server", "locked-out"].includes(x)).map((x) => `<span class="lbl scam">${esc(x)}</span>`).join("")}${trashLens(t) ? `<span class="lbl">${t.binnedIds.length} in Trash</span>` : ""}${state.search && SEARCH_TAG[t.state] ? `<span class="lbl fold">${SEARCH_TAG[t.state]}</span>` : ""}${t.starred || t.hasAtt ? `<span class="ic">${t.starred ? ico("pin") : ""}${t.hasAtt ? `<span class="hasatt" role="img" aria-label="Has attachments" title="Has attachments">${ico("attach")}</span>` : ""}</span>` : ""}</div>
       <div class="snip">${esc(shownSnippet(t)) || "&#8203;"}</div>
       <div class="quick"><button data-q="archive" title="Done">${ico("done")}</button><button data-q="snooze" title="Snooze">${ico("snoozed")}</button><button data-q="trash" title="Trash">${ico("trash")}</button>${t.out ? "" : `<button data-q="unsubscribe" title="Unsubscribe from ${esc(unbidi(t.fromAddr))}">${ico("unsub")}</button>`}</div>`;
 }
@@ -1630,13 +1765,13 @@ window.addEventListener("pointermove", (e) => {
 });
 window.addEventListener("pointerup", (e) => { if (e.pointerId === dragSel.id) dragEnd(); });
 window.addEventListener("pointercancel", (e) => { if (e.pointerId === dragSel.id) dragEnd(); });
-// The list's text is never selected by a press, a drag or a double-click (WebKit ignored the rows' user-select:none, app.html.t).
+// The list's text is never selected by a press, a drag or a double-click (WebKit ignored the rows' user-select:none, app.html .t).
 $("#threads").addEventListener("selectstart", (e) => e.preventDefault());
 // The release that ends a drag makes one click; it opens nothing. Swallowed before any row sees it, and forgotten at the next press, so a
 // click straight after a drag still opens (a 400 ms window had eaten one in the test).
 $("#threads").addEventListener("click", (e) => { if (dragSel.eat) { dragSel.eat = false; e.stopPropagation(); e.preventDefault(); } }, true);
 window.addEventListener("pointerdown", () => { dragSel.eat = false; }, true);
-$$("#selbar button").forEach((b) => b.onclick = async () => { const k = b.dataset.bulk; if (k === "cancel") return clearSelection(); if (k === "all") return selectAll(); if (k === "fromhere") return selectFromHere(); const threads = [...state.checked].map(threadFor).filter(Boolean); clearSelection(); if (k === "spam") return spamMany(threads); bulk(k, threads); });
+$$("#selbar button").forEach((b) => b.onclick = async () => { const k = b.dataset.bulk; if (k === "cancel") return clearSelection(); if (k === "all") return selectAll(); if (k === "fromhere") return selectFromHere(); const threads = [...state.checked].map(threadFor).filter(Boolean); clearSelection(); if (k === "spam") return spamMany(threads); if (k === "label" || k === "move") return openLabelPicker(k, threads); bulk(k, threads); });
 // Spam on several conversations at once (the selection bar, a right-click on a selection): Gmail mail reported,
 // mail at your own domains trashed and its senders blocked (spamDomain), one Undo for all of it. Your own mail and mail already in
 // Spam are left as they are.
@@ -1670,10 +1805,11 @@ async function bulk(action, threads, { quiet = false, id = uuid4(), inPlace = fa
   const drop = () => { let full = false; for (const t of threads) { if (state.cur === t.key) removeFromList(t); else if (!dropRowNode(t.key, dayLabel(t.date))) full = true; } if (full) render(); };
   // Where the phone's 0.9 s goes (909 ms median in the field against 33-52 ms here at 4x CPU): the wait between the tap
   // and this code running, each part of the work, and the wait from its end to the next frame, each a timer of its own in /api/perf.
-  const tIn = perf.lastInput, tGo = performance.now(); if (tIn && tGo - tIn < 5000) perf.record("bulk:phase:input-wait", tGo - tIn);
+  // From a click or a key only (perf.lastTap): after a swipe the time from the finger landing is the gesture, not a wait.
+  const tIn = perf.lastTap, tGo = performance.now(); if (tIn && tGo - tIn < 5000) perf.record("bulk:phase:input-wait", tGo - tIn);
   let tEnd = 0;
   perf.measure("bulk:" + action, () => { const ta = performance.now(); for (const t of threads) { before[t.key] = { state: t.state, starred: t.starred, unread: t.unread }; Object.assign(t, patchv); if (action === "restore") t.binnedIds = null; /* threads.modify takes TRASH off every message, the trashed few of a live conversation too */ t.updatedAt = Date.now(); queue.recent.set(t.key, Date.now()); announce(t); }
-    const tb = performance.now(); perf.record("bulk:phase:patch", tb - ta); if (inUnread()) state.keep = new Set(); if (inPlace) drop(); else render(); const tc = performance.now(); perf.record("bulk:phase:draw", tc - tb); updateBadge(); tEnd = performance.now(); perf.record("bulk:phase:badge", tEnd - tc); }); // recent: a sync already in flight cannot overwrite these rows
+    const tb = performance.now(); perf.record("bulk:phase:patch", tb - ta); if (inUnread()) state.keep = new Set(); if (inPlace) drop(); else render(); const tc = performance.now(); perf.record("bulk:phase:draw", tc - tb); updateBadge(); tEnd = performance.now(); perf.record("bulk:phase:badge", tEnd - tc); }, tIn || tGo); // recent: a sync already in flight cannot overwrite these rows
   requestAnimationFrame(() => perf.record("bulk:phase:to-frame", performance.now() - tEnd));
   perf.record("bulk:count", threads.length);
   const job = { id, at: Date.now(), action, keys: threads.map((t) => t.key), before, status: "queued", count: threads.length };
@@ -1929,6 +2065,7 @@ async function snoozeTo(t, due) {
 }
 async function act(t, action, { quiet = false } = {}) {
   action = doneOf(action);
+  if (action === "label" || action === "move") return openLabelPicker(action, [t]);
   if (action === "spam" && t.kind !== "gmail") return spamDomain(t, { quiet });   // no spam folder there
   if (["archive", "done", "undone", "trash", "star", "read", "unread", "restore", "spam", "notspam", "purge"].includes(action)) {
     // `perf.measure` times from the triggering INPUT by default, and for a swipe that input is the `pointerdown` where the finger
@@ -2064,6 +2201,159 @@ modifierHandlers.thread = {
   after: (r, res) => { if (res?.skipped) toast(`Undo skipped — that conversation had changed elsewhere (now ${res.skipped})`, 6000); },
   rollback: (r) => { const t = state.threads.get(r.threadKey); if (!t || !r.args.before) return; Object.assign(t, r.args.before); t.updatedAt = Date.now(); idb.putAll("threads", [t]); announce(t); render(); updateBadge(); },
 };
+// ---------- Labels and Move to ----------
+// A Gmail conversation's labels are Gmail's ids (its user labels, "Label_…"); a hub conversation's are "l:" + the name, beside the hub's
+// own markers (locked-out, a rule's label), which are never shown or touched here. A name is what the user sees, picks and searches
+// (label:"Name", store.js parseSearch); names match by labelKey (case, and a space or slash read as a hyphen), as Gmail's search does.
+// Gmail's labels and their counts are read per account and kept a day on this device; Gmail's own "Snoozed (Mail)" is the app's.
+const LABEL_SPLIT = "\u0001label:";
+const labelReg = { gmail: new Map(), at: 0, busy: null };   // email -> { at, byId: Map(id -> { id, name, threads }) }
+const labelClean = (n) => String(n ?? "").replace(/[\u0000-\u001f\u007f"]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
+async function loadLabels({ force = false } = {}) {
+  if (!labelReg.at) { labelReg.at = 1; try { const c = await idb.meta("labels"); if (c?.gmail) { for (const [e, v] of Object.entries(c.gmail)) labelReg.gmail.set(e, { at: v.at, byId: new Map((v.list || []).map((l) => [l.id, l])) }); labelReg.at = c.at || 1; renderNav(); } } catch (_) {} }
+  if (!force && Date.now() - labelReg.at < 24 * 3600e3) return;
+  if (labelReg.busy) return labelReg.busy;
+  labelReg.busy = (async () => {
+    for (const a of accountsAll().filter((x) => x.kind === "gmail")) {
+      try {
+        const l = await gapi(a.id, "labels"), user = (l.labels || []).filter((x) => x.type === "user" && lc(x.name) !== "snoozed (mail)" && !String(x.name).includes('"'));
+        const prev = labelReg.gmail.get(a.id)?.byId || new Map(), list = [];
+        for (let i = 0; i < user.length; i += 8) list.push(...await Promise.all(user.slice(i, i + 8).map(async (x) => { try { const g = await gapi(a.id, "labels/" + encodeURIComponent(x.id)); return { id: x.id, name: x.name, threads: g.threadsTotal || 0 }; } catch (_) { return { id: x.id, name: x.name, threads: prev.get(x.id)?.threads || 0 }; } })));
+        labelReg.gmail.set(a.id, { at: Date.now(), byId: new Map(list.map((x) => [x.id, x])) });
+      } catch (_) {}
+    }
+    labelReg.at = Date.now();
+    try { await idb.meta("labels", { at: labelReg.at, gmail: Object.fromEntries([...labelReg.gmail].map(([e, v]) => [e, { at: v.at, list: [...v.byId.values()] }])) }); } catch (_) {}
+    renderNav(); render();
+  })().finally(() => { labelReg.busy = null; });
+  return labelReg.busy;
+}
+// The names of a conversation's labels; null for a Gmail one while that account's labels are not known yet.
+function labelNamesOf(t) {
+  if (!t) return [];
+  if (t.kind === "gmail") { const r = labelReg.gmail.get(t.account); return r ? (t.labels || []).map((id) => r.byId.get(id)?.name).filter(Boolean) : null; }
+  return (t.labels || []).filter((x) => typeof x === "string" && x.startsWith("l:")).map((x) => x.slice(2));
+}
+// Every label a picker offers and the sidebar lists, one per labelKey: Gmail's (with the larger of Gmail's count and this device's) and
+// the hub's (in use here, or made here and kept in prefs.hubLabels).
+function labelList() {
+  const m = new Map(), local = new Map();
+  for (const t of state.threads.values()) for (const n of labelNamesOf(t) || []) { const k = labelKey(n); local.set(k, (local.get(k) || 0) + 1); }
+  const put = (name, n) => { const k = labelKey(name), e = m.get(k); if (e) e.n = Math.max(e.n, n); else m.set(k, { name, n }); };
+  for (const r of labelReg.gmail.values()) for (const l of r.byId.values()) put(l.name, Math.max(l.threads || 0, local.get(labelKey(l.name)) || 0));
+  for (const n of prefs().hubLabels || []) put(n, local.get(labelKey(n)) || 0);
+  for (const t of state.threads.values()) if (t.kind !== "gmail") for (const n of labelNamesOf(t)) put(n, local.get(labelKey(n)) || 0);
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+}
+const labelView = () => (String(state.view?.split || "").startsWith(LABEL_SPLIT) && state.search ? state.view.split.slice(LABEL_SPLIT.length) : "");
+function runLabel(name) { const q = `label:"${name}"`; runSplit({ name: LABEL_SPLIT + name, query: q }); serverSearch.pending = true; render(); setTimeout(() => serverSearch(q), 0); }
+// A conversation's chips: its labels but the one whose list it is shown in.
+function labelChips(t) { const v = labelKey(labelView()); return (labelNamesOf(t) || []).filter((n) => labelKey(n) !== v).slice(0, 3).map((n) => `<span class="lbl tag">${esc(n)}</span>`).join(""); }
+function drawVLabels(t) {
+  const el = $("#vlabels"); if (!el) return; const names = t ? labelNamesOf(t) || [] : [];
+  el.hidden = !names.length;
+  el.innerHTML = names.map((n) => `<span class="lbl tag">${esc(n)}<button class="lx" data-unlabel="${esc(n)}" title="Remove the label ${esc(n)}" aria-label="Remove the label ${esc(n)}">${ico("close")}</button></span>`).join("");
+  el.querySelectorAll("[data-unlabel]").forEach((b) => b.onclick = () => { const n = b.dataset.unlabel; applyLabels([t], [], [n], { toastText: `Removed ${n}` }); });
+}
+// Puts labels on and takes them off, here at once and through the queue: Gmail's threads.modify (a new name made a Gmail label first),
+// the hub's POST /api/threads/labels. Returns the conversations it changed; Undo takes the same change back.
+async function applyLabels(threads, add, remove, { quiet = false, toastText = null } = {}) {
+  add = [...new Map(add.map(labelClean).filter(Boolean).map((n) => [labelKey(n), n])).values()];
+  remove = [...new Map(remove.map(labelClean).filter(Boolean).map((n) => [labelKey(n), n])).values()].filter((n) => !add.some((a) => labelKey(a) === labelKey(n)));
+  const done = [], newHub = [];
+  for (const t of threads) {
+    const before = [...(t.labels || [])];
+    if (t.kind === "gmail") {
+      const r = labelReg.gmail.get(t.account) || { at: 0, byId: new Map() }; labelReg.gmail.set(t.account, r);
+      const byKey = new Map([...r.byId.values()].map((l) => [labelKey(l.name), l.id])), addIds = [];
+      for (const n of add) {
+        let id = byKey.get(labelKey(n));
+        if (!id) { try { id = await gmailLabel(t.account, n); r.byId.set(id, { id, name: n, threads: 0 }); byKey.set(labelKey(n), id); } catch (e) { toast(`Couldn't make the label ${n}: ${e?.message || e}`, 6000); continue; } }
+        addIds.push(id);
+      }
+      const has = new Set(t.labels || []), a = addIds.filter((x) => !has.has(x)), rm = remove.map((n) => byKey.get(labelKey(n))).filter((x) => x && has.has(x));
+      if (!a.length && !rm.length) continue;
+      t.labels = [...(t.labels || []).filter((x) => !rm.includes(x)), ...a]; t.updatedAt = Date.now(); idb.putAll("threads", [t]); applyGmailLabelsLocally(t, { add: a, remove: rm });
+      queue.add({ op: "labels", account: t.account, threadKey: t.key, args: { thread: slim(t), add: a, remove: rm, before } });
+    } else {
+      const cur = new Set(labelNamesOf(t).map(labelKey)), a = add.filter((n) => !cur.has(labelKey(n))), rm = remove.filter((n) => cur.has(labelKey(n)));
+      if (!a.length && !rm.length) continue;
+      const drop = new Set(rm.map(labelKey));
+      t.labels = [...(t.labels || []).filter((x) => !(typeof x === "string" && x.startsWith("l:") && drop.has(labelKey(x.slice(2))))), ...a.map((n) => "l:" + n)]; t.updatedAt = Date.now(); idb.putAll("threads", [t]);
+      queue.add({ op: "labels", account: "hub", threadKey: t.key, args: { thread: slim(t), add: a, remove: rm, before } });
+      for (const n of a) if (!(prefs().hubLabels || []).some((x) => labelKey(x) === labelKey(n)) && !newHub.some((x) => labelKey(x) === labelKey(n))) newHub.push(n);
+    }
+    done.push(t);
+  }
+  if (newHub.length) setPref("hubLabels", [...(prefs().hubLabels || []), ...newHub].slice(-200));
+  render(); renderNav(); if (state.curThread && done.some((t) => t.key === state.cur)) drawVLabels(state.threads.get(state.cur));
+  if (!quiet && done.length) toast(toastText || (add.length ? `Labeled ${add.join(", ")}` : `Removed ${remove.join(", ")}`), 5000, () => { applyLabels(done, remove, add, { quiet: true }); toast("Undone"); });
+  return done;
+}
+modifierHandlers.labels = {
+  label: "Label",
+  persist: (r) => r.args.thread.kind === "gmail"
+    ? gapi(r.account, `threads/${encodeURIComponent(r.args.thread.id)}/modify`, { method: "POST", body: JSON.stringify({ addLabelIds: r.args.add, removeLabelIds: r.args.remove }) })
+    : api("/api/threads/labels", { method: "POST", body: JSON.stringify({ ids: [r.args.thread.id], add: r.args.add, remove: r.args.remove }) }),
+  rollback: (r) => { const t = state.threads.get(r.threadKey); if (!t) return; t.labels = r.args.before; t.updatedAt = Date.now(); idb.putAll("threads", [t]); if (t.kind === "gmail") applyGmailLabelsLocally(t, { add: r.args.remove, remove: r.args.add }); render(); renderNav(); if (state.cur === t.key) drawVLabels(t); },
+};
+// Move to (Gmail's): the label goes on, the one whose list this is comes off, and the conversation leaves the inbox; Inbox as the target
+// takes the list's label off and puts it back in the inbox. One Undo puts both back.
+async function moveTo(threads, target) {
+  const from = labelView(), add = target ? [target] : [], remove = from && labelKey(from) !== labelKey(target) ? [from] : [];
+  const prev = threads.map((t) => ({ t, st: { state: t.state, unread: t.unread, starred: t.starred } }));
+  const labeled = add.length || remove.length ? await applyLabels(threads, add, remove, { quiet: true }) : [];
+  for (const { t } of prev) { if (target && t.state === "inbox") localAct(t, "archive", { quiet: true }); else if (!target && t.state !== "inbox") localAct(t, "restore", { quiet: true }); }
+  toast(`${threads.length === 1 ? "Moved" : threads.length + " moved"} to ${target || "Inbox"}`, 5000, () => {
+    if (labeled.length) applyLabels(labeled, remove, add, { quiet: true });
+    for (const { t, st } of prev) {
+      if (t.state === st.state) continue;
+      const post = { state: t.state, unread: t.unread, starred: t.starred };
+      Object.assign(t, st); t.updatedAt = Date.now(); idb.putAll("threads", [t]); if (t.kind === "gmail") applyGmailLabelsLocally(t, localDelta(post, st)); restoreToList(t);
+      queue.add({ op: "thread", account: t.account, threadKey: t.key, args: { action: "put", target: st, thread: slim(t), undo: true, before: post, expect: post } });
+    }
+    toast("Undone");
+  });
+}
+// The picker: Label as… (a tick for each label; a dash where only some of the conversations carry it) and Move to… (one tap). Typing
+// narrows the list and offers to make a new label of what was typed.
+function openLabelPicker(mode, threads) {
+  threads = threads.map((t) => (t && t._server && threadFor(t.key)) || t).filter(Boolean); if (!threads.length) return;
+  loadLabels();
+  let md = $("#lblmodal"); if (!md) { md = document.createElement("div"); md.className = "modal"; md.id = "lblmodal"; document.body.appendChild(md); }
+  const count = new Map(); for (const t of threads) for (const n of labelNamesOf(t) || []) count.set(labelKey(n), (count.get(labelKey(n)) || 0) + 1);
+  const pick = new Map(), extra = [], cur = labelView();   // pick: labelKey -> true / false, as ticked; extra: names made here
+  md.innerHTML = `<div class="card lblcard"><div class="row"><b style="flex:1">${mode === "label" ? "Label as" : "Move to"}</b><button class="ghost icon" id="lblx" aria-label="Close">${ico("close")}</button></div>`
+    + `<input class="f" id="lblq" placeholder="${mode === "label" ? "Find or make a label" : "Find or make a label"}" autocomplete="off" enterkeyhint="done"><div class="lblist" role="listbox"></div>`
+    + (mode === "label" ? `<div class="row" style="justify-content:flex-end"><button class="primary" id="lblok">Apply</button></div>` : "") + `</div>`;
+  const q = md.querySelector("#lblq"), list = md.querySelector(".lblist");
+  const close = () => md.classList.remove("on");
+  const go = async (target) => { dropLayer("labels"); await moveTo(threads, target); };
+  const apply = async () => {
+    const add = [], remove = [];
+    for (const [k, on] of pick) { const name = [...labelList(), ...extra.map((n) => ({ name: n }))].find((l) => labelKey(l.name) === k)?.name; if (!name) continue; const had = count.get(k) || 0; if (on && had < threads.length) add.push(name); else if (!on && had > 0) remove.push(name); }
+    dropLayer("labels"); if (add.length || remove.length) await applyLabels(threads, add, remove);
+  };
+  const draw = () => {
+    const f = labelClean(q.value), fk = labelKey(f), all = [...labelList()]; for (const n of extra) if (!all.some((l) => labelKey(l.name) === labelKey(n))) all.push({ name: n, n: 0 });
+    const shown = all.filter((l) => !f || labelKey(l.name).includes(fk)), exact = !!f && all.some((l) => labelKey(l.name) === fk);
+    let h = "";
+    if (mode === "label") h = shown.map((l) => { const k = labelKey(l.name), had = count.get(k) || 0, on = pick.has(k) ? pick.get(k) : had === threads.length; return `<label class="lrow"><input type="checkbox" data-k="${esc(k)}"${on ? " checked" : ""}${!pick.has(k) && had && had < threads.length ? ' data-mixed="1"' : ""}>${ico("tag")}<span>${esc(l.name)}</span></label>`; }).join("");
+    else h = (!f || "inbox".startsWith(f.toLowerCase()) ? `<button class="lrow" data-move="">${ico("inbox")}<span>Inbox</span></button>` : "") + shown.filter((l) => labelKey(l.name) !== labelKey(cur)).map((l) => `<button class="lrow" data-move="${esc(l.name)}">${ico("folder-open")}<span>${esc(l.name)}</span></button>`).join("");
+    if (f && !exact && labelKey(f) !== "inbox") h += `<button class="lrow new" data-make="${esc(f)}">${ico("compose")}<span>Make the label “${esc(f)}”</span></button>`;
+    list.innerHTML = h || `<div class="st-hint">No labels yet: type a name to make one.</div>`;
+    list.querySelectorAll("input[data-mixed]").forEach((x) => { x.indeterminate = true; });
+    list.querySelectorAll("input[data-k]").forEach((x) => x.onchange = () => { pick.set(x.dataset.k, x.checked); });
+    list.querySelectorAll("[data-move]").forEach((b) => b.onclick = () => go(b.dataset.move));
+    list.querySelectorAll("[data-make]").forEach((b) => b.onclick = () => { const n = b.dataset.make; if (mode === "move") return go(n); extra.push(n); pick.set(labelKey(n), true); q.value = ""; draw(); q.focus(); });
+  };
+  q.oninput = draw;
+  q.onkeydown = (e) => { if (e.key !== "Enter") return; e.preventDefault(); const make = list.querySelector("[data-make]"), first = list.querySelector("[data-move], input[data-k]"); if (make && (mode === "label" || !first)) return make.click(); if (mode === "move" && first) return first.click(); if (mode === "label") { if (first && q.value) { first.checked = !first.checked; first.onchange(); q.value = ""; draw(); } else apply(); } };
+  md.querySelector("#lblx").onclick = () => dropLayer("labels");
+  if (mode === "label") md.querySelector("#lblok").onclick = apply;
+  md.onclick = (e) => { if (e.target === md) dropLayer("labels"); };
+  draw(); md.classList.add("on"); pushLayer("labels", close); setTimeout(() => q.focus(), 0);
+}
 modifierHandlers.send = {
   label: "Send",
   // A send cut off by its deadline has an UNKNOWN outcome: the hub records a send's idempotency key only after the mail has gone
@@ -2097,15 +2387,22 @@ function gmailDelta(from, to) {
   return { add, remove };
 }
 function localDelta(from, to) { const d = gmailDelta(from, to); if (to.state === "trash" && from.state !== "trash") d.add.push("TRASH"); else if (from.state === "trash" && to.state !== "trash") d.remove.push("TRASH"); return d; }
-async function applyGmailLabelsLocally(t, action) {
-  try {
-    const msgs = await idb.getByIndex("messages", "threadKey", t.key); if (!msgs.length) return;
-    // A bare "star" here means the thread's starred value is already the new one (it pinned or unpinned): STARRED follows it.
-    const a = typeof action === "object" ? action : THREAD_ACTIONS[action === "star" ? (t.starred ? "star" : "unstar") : action] || { add: [], remove: [] };
-    const add = a.add, remove = a.remove;
-    for (const m of msgs) { const l = new Set(m.labels || []); add.forEach((x) => l.add(x)); remove.forEach((x) => l.delete(x)); m.labels = [...l]; }
-    await idb.putAll("messages", msgs); await rebuildGmailThreads(t.account, [t.key]);
-  } catch (_) {}
+// One conversation's changes run one after another: each reads the stored messages, changes their labels and writes them back, so
+// two at once (Move to's label, then its archive) left only the second's (found by test/labels.py).
+const gmailLocalChain = new Map();
+function applyGmailLabelsLocally(t, action) {
+  // A bare "star" here means the thread's starred value is already the new one (it pinned or unpinned): STARRED follows it.
+  const a = typeof action === "object" ? action : THREAD_ACTIONS[action === "star" ? (t.starred ? "star" : "unstar") : action] || { add: [], remove: [] };
+  const add = [...(a.add || [])], remove = [...(a.remove || [])];
+  const run = (gmailLocalChain.get(t.key) || Promise.resolve()).then(async () => {
+    try {
+      const msgs = await idb.getByIndex("messages", "threadKey", t.key); if (!msgs.length) return;
+      for (const m of msgs) { const l = new Set(m.labels || []); add.forEach((x) => l.add(x)); remove.forEach((x) => l.delete(x)); m.labels = [...l]; }
+      await idb.putAll("messages", msgs); await rebuildGmailThreads(t.account, [t.key]);
+    } catch (_) {}
+  });
+  gmailLocalChain.set(t.key, run); run.then(() => { if (gmailLocalChain.get(t.key) === run) gmailLocalChain.delete(t.key); });
+  return run;
 }
 const shownSubject = (t) => String(prefs().renames[t.key] || t.subject || "").replace(BIDI_CTRL, "");   // (F5: see unbidi)
 const PUBLIC_MAILBOX = /^(gmail|googlemail|yahoo|hotmail|outlook|live|icloud|me|mac|aol|proton|protonmail|pm|hey|fastmail|msn|comcast|att|verizon|sbcglobal|mail|gmx|yandex|zoho)\.(com|net|me|ch|ru|de|co\.uk)$/i;
@@ -2217,13 +2514,14 @@ async function importNativeStashes() {
 // openThread() takes the prerendered path and paints in the same frame (no inbox first, no "loading").
 async function primeStashes(list) {
   if (!list || !list.length) return 0;
+  arrive();   // before the rows land, so a redraw in between leaves them for the arrival
   await adoptPushStashes();
   let n = 0;
   for (const v of list) {
     const t = state.threads.get(`${v.account}|${v.id}`); if (!t) continue;
     try { const d = adapterFor(v.account).normalize(v.raw); if (!d?.messages?.length) continue; await cacheThread(t, d); prerender(t, d); n++; } catch (_) {}
   }
-  if (n) { render(); updateBadge(); followOpenThread().catch(() => {}); }
+  if (n) { arrive(); followOpenThread().catch(() => {}); }   // ten notifications, one redraw
   return n;
 }
 // Native apps hand a conversation over the moment it is downloaded, while the page is still out of sight:
@@ -2381,13 +2679,14 @@ function wireUnsubSection() {
     try { await api("/api/senders", { method: "POST", body: JSON.stringify({ address: u.sender, status: "blocked" }) }); state.rules.push({ pattern: u.sender, action: "block", scope: "*" }); state.rules = [...state.rules]; await loadUnsubs(); openSettings("unsubscribes"); toast("Blocked " + u.sender); } catch (e) { toast(e.message); }
   });
 }
-function pickTime(title, cb) {
+// `pick.hold`: a scheduled reply's "Hold it if someone replies first", on unless last unticked; cb gets { hold }.
+function pickTime(title, cb, pick = {}) {
   const now = new Date(); const at = (h, addDays = 0) => { const d = new Date(now); d.setDate(d.getDate() + addDays); d.setHours(h, 0, 0, 0); if (d <= now) d.setDate(d.getDate() + 1); return d; };
   const opts = [["In 1 hour", new Date(now.getTime() + 3600e3)], ["In 3 hours", new Date(now.getTime() + 3 * 3600e3)], ["This evening", at(18)], ["Tomorrow morning", at(8, 1)], ["Tomorrow afternoon", at(13, 1)], ["Saturday", (() => { const d = at(9); while (d.getDay() !== 6) d.setDate(d.getDate() + 1); return d; })()], ["Next week", (() => { const d = at(8, 1); while (d.getDay() !== 1) d.setDate(d.getDate() + 1); return d; })()]];
   const onCancel = () => releaseModal(onCancel); claimModal(onCancel);
-  $("#tcard").innerHTML = `<h3>${esc(title)}</h3>` + opts.map(([l, d], i) => `<button data-i="${i}" style="text-align:left">${l} <span class="badge" style="float:right">${d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span></button>`).join("") + `<div class="row"><input type="datetime-local" class="f" id="tcustom" style="flex:1"><button id="tok" class="primary">Set</button></div><button id="tcancel" class="ghost">Cancel</button>`;
+  $("#tcard").innerHTML = `<h3>${esc(title)}</h3>` + opts.map(([l, d], i) => `<button data-i="${i}" style="text-align:left">${l} <span class="badge" style="float:right">${d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span></button>`).join("") + `<div class="row"><input type="datetime-local" class="f" id="tcustom" style="flex:1"><button id="tok" class="primary">Set</button></div>` + (pick.hold ? `<label class="row" style="gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="thold"${prefs().holdIfReply === false ? "" : " checked"}> Hold it if someone replies first</label>` : "") + `<button id="tcancel" class="ghost">Cancel</button>`;
   $("#tmodal").classList.add("on");
-  const done = (d) => { releaseModal(onCancel); if (d) cb(d).catch((e) => toast(e.message)); };
+  const done = (d) => { releaseModal(onCancel); if (!d) return; const hold = pick.hold ? !!$("#thold")?.checked : false; if (pick.hold && hold !== (prefs().holdIfReply !== false)) setPref("holdIfReply", hold); cb(d, { hold }).catch((e) => toast(e.message)); };
   $$("#tcard button[data-i]").forEach((b) => b.onclick = () => done(opts[b.dataset.i][1]));
   $("#tok").onclick = () => { const v = $("#tcustom").value; if (!v) return; done(new Date(v)); };
   $("#tcancel").onclick = () => done(null);
@@ -3170,7 +3469,7 @@ const MAIL_DARK_CSS = ":root{color-scheme:light dark}@media (prefers-color-schem
 // ---------- attachments: a click previews, Download is its own action, nothing opens by itself ----------
 // What the big clients do: Gmail, Outlook, Proton, Fastmail and Apple Mail all preview a file on click when it cannot run code, keep
 // Download a separate action, and never open a file in another program by themselves. Gmail and Outlook refuse programs outright;
-// the user receives vendor tools as.exe and.zip, so here a program is held behind a deliberate "Download anyway" instead.
+// the user receives vendor tools as .exe and .zip, so here a program is held behind a deliberate "Download anyway" instead.
 // Invisible and bidi characters are removed first: "evil.exe" followed by U+200E otherwise read as having no extension at all.
 //  Trailing dots and spaces go too, as Windows drops them when it saves.
 const ATT_INVIS = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]/g;
@@ -3186,7 +3485,7 @@ const ATT_DANGER = new Set((
   "mad maf mag mam maq mar mas mat mau mav maw mda mdb mdt mdw mdz " +
   "pkg command terminal workflow scpt dylib kext macho plugin tool action caction " +
   "sh bash zsh csh ksh applescript " +
-  // added: Windows gadgets, ActiveX and drivers, Office's.shs, Android app bundles, Apple
+  // added: Windows gadgets, ActiveX and drivers, Office's .shs, Android app bundles, Apple
   // configuration profiles and location files (which open a URL or app when double-clicked).
   "gadget ocx drv shs xapk apkm apks mobileconfig webloc inetloc fileloc").split(/\s+/).filter(Boolean));
 const ATT_ARCHIVE = new Set("zip 7z rar gz bz2 tgz tbz tbz2 xz z tar ace arj lha lzh zst".split(" "));
@@ -3549,8 +3848,8 @@ async function attDownload(t, a, { confirmed = false } = {}) {
   const name = shownName(a.name);
   try {
     if (nativeBridge) {   // Android: the app writes it to Downloads; "Open" hands it to an app the person picks, never a program
-      const u8 = await attBytes(t, a); let bin = ""; for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-      const uri = await nativeBridge.call("saveFile", { name: a.name || "attachment", mime: a.mime || "application/octet-stream", b64: btoa(bin) });
+      const u8 = await attBytes(t, a);
+      const uri = await nativeBridge.call("saveFile", { name: a.name || "attachment", mime: a.mime || "application/octet-stream", b64: b64OfBytes(u8) });
       const canOpen = typeof uri === "string" && uri.startsWith("content://") && !attRisk(a.name);
       toast("Saved to Downloads: " + name, 6000, canOpen ? () => nativeBridge.call("openFile", { uri, name: a.name || "", mime: a.mime || "" }).catch((e) => toast(e.message)) : null, "Open");
       return;
@@ -3598,6 +3897,10 @@ function toLine(m) {
   const mine = all.findIndex((x) => me.has(addrOf(x))), first = mine >= 0 ? "me" : (/<[^<>]+>\s*$/.test(all[0]) ? nameOf(all[0]) : "") || addrOf(all[0]);
   return "to " + unbidi(first) + (all.length > 1 ? " +" + (all.length - 1) : "");
 }
+// Reply, Reply all and Forward on each message, for that message. The bar's buttons act on the
+// newest message from someone else; an airline's confirmation forwarded again months later went out wrapped in the forward of it sent
+// in between, with no way to pick the original.
+const MSG_ACTS = [["reply", "replylater", "Reply to this message"], ["replyall", "replyall", "Reply all to this message"], ["forward", "forward", "Forward this message"], ["more", "more", "More for this message"]];
 function messageHead(m, collapsed, nFiles, ct = null) {
   const nm = senderName(m), d = new Date(m.date), time = isNaN(d) ? "" : fmtFor().time.format(d), to = toLine(m);
   const mine = m.out ? (nm === "You" ? "" : " (You)") + (m.identity ? " · " + unbidi(m.identity) : "") : "";
@@ -3613,7 +3916,8 @@ function messageHead(m, collapsed, nFiles, ct = null) {
   return `<div class="h"><span class="hav${biz ? " biz" : ""}" aria-hidden="true" style="--h:${hueFor(m.fromAddr || addrOf(m.from))}">${esc((nm || "?")[0].toUpperCase())}${mproven ? logoImg(fa) : ""}</span>`
     + `<div class="who2" title="Show details"><div class="l1"><span class="from">${esc(nm)}${mine ? `<span class="fid">${esc(mine)}</span>` : ""}</span><span class="when">${esc(when(m.date))}</span></div>`
     + `<div class="l2">${esc([to, time].filter(Boolean).join(" · "))}${flags}<span class="chev">${ico("chevron")}</span></div>`
-    + (collapsed ? `<div class="l3">${clip}<span class="pv">${esc(messagePreview(m))}</span></div>` : "") + `</div></div>`
+    + (collapsed ? `<div class="l3">${clip}<span class="pv">${esc(messagePreview(m))}</span></div>` : "") + `</div>`
+    + `<span class="hact">${MSG_ACTS.map(([k, ic, label]) => `<button type="button" data-mact="${k}" title="${label}" aria-label="${label}">${ico(ic)}</button>`).join("")}</span></div>`
     + `<div class="hdet" hidden>${row("from", m.from)}${row("reply-to", rt)}${row("to", m.to)}${row("cc", m.cc)}${row("date", full)}</div>`;
 }
 // URLs in a plain-text mail are links: a sender's secure-share link was text that could not be tapped. Split on the
@@ -3641,7 +3945,7 @@ function messageHtml(m, i, n, docs = [], opts = {}) {
   // one in an auto-width table cell count as zero wide when the table sized its columns (CSS Sizing 3, a replaced box's cyclic
   // percentage resolves against zero for its min-content), so the text beside it took its room: a newsletter's 100 px logos were drawn at 47-97 px
   // over their titles, and a Stripe invoice picture at 0 px. The shrink now applies only once fitFrame finds the mail wider than the
-  // pane (html[data-mh-shrink]);:where() keeps the rule as weak as the old `img`, so a mail's own picture rules still win.
+  // pane (html[data-mh-shrink]); :where() keeps the rule as weak as the old `img`, so a mail's own picture rules still win.
   // A long unbreakable run is not a fixed-width mail (a mail drawn far too small: three
   // Amazon links of up to 724 characters, whose longest hyphen-free run laid the body out 1461 px wide, so fitFrame scaled the mail to
   // 0.35). `overflow-wrap:anywhere` lets such a run break at any character AND counts those breaks in the width the fit measures (CSS
@@ -3735,7 +4039,7 @@ function fitFrame(fr) {
   // A scroll lands on whole pixels: what it rounded away (under 1 px) is added to the next pan, and what an edge stopped is dropped
   const scrollKeep = (e, k, v) => { const t = e[k] + v; e[k] = t; const r = t - e[k]; return Math.abs(r) < 1 ? r : 0; };
   let rest = [0, 0];
-  // An <area>, and an SVG <a> (its.href an SVGAnimatedString, which the test below read as "[object SVGAnimatedString]" and let
+  // An <area>, and an SVG <a> (its .href an SVGAnimatedString, which the test below read as "[object SVGAnimatedString]" and let
   // through), are links too; anything that is not http(s) or mailto goes nowhere.
   const onLink = (ev) => {
     const a = ev.target?.closest?.("a, area"); if (!a) return;
@@ -3783,7 +4087,7 @@ async function openThread(key, { reload = false, data = null } = {}) {
   if (inUnread()) state.keep.add(key);
   if (!reload) draftLeaveReply(key);   // the reply being written stays with its conversation, saved now
   state.cur = key; setFocus(key); if (!reload) noteHandled([key]); $$(".t").forEach((d) => d.classList.toggle("sel", d.dataset.key === key)); $("#app").classList.add("viewing"); closeMenu(); closeReplySheet(); pushLayer("thread", closeThreadView, { under: "compose" });
-  $("#vtitle").textContent = shownSubject(t); syncActionBar(t);
+  $("#vtitle").textContent = shownSubject(t); drawVLabels(t); syncActionBar(t);
   const ms = $("#msgs");
   // From Trash, a live Gmail conversation opens on its trashed messages, fetched each time: the body cache, the push stash and the
   // prerendered page all hold the conversation as its other folders show it, and none of them is written from this view.
@@ -3791,7 +4095,7 @@ async function openThread(key, { reload = false, data = null } = {}) {
   let pre = data || lens ? null : prerendered.get(key); let d = data || pre?.d; const tFetch = performance.now();
   if (!pre) ms.innerHTML = "";   // never the previous conversation's body under this one's title while the cache is read
   if (!d && !lens) { d = await cachedThread(t); }
-  if (!d && !lens) { d = await pushedThread(t); }   // the push already brought it down; no spinner, no network
+  if (!d && !lens) { d = await pushedThread(t, { opened: !reload }); }   // the push already brought it down; no spinner, no network
   if (!d) { ms.innerHTML = '<div class="empty">Loading…</div>'; try { d = await adapterFor(t.account).thread(t.id, lens ? { binned: true } : undefined); } catch (e) { ms.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; } if (!d.binnedView) cacheThread(t, d); requestAnimationFrame(() => perf.record("open-thread:body", performance.now() - tFetch)); }
   else if (!reload) requestAnimationFrame(() => perf.record(pre ? "open-thread:prerendered" : "open-thread:cached", performance.now() - tFetch));
   if (state.cur !== key) return;
@@ -3802,11 +4106,18 @@ async function openThread(key, { reload = false, data = null } = {}) {
   if (!reload) requestAnimationFrame(() => perf.record("open-thread:visible", performance.now() - tTap)); // the number the user actually feels
   ms.querySelectorAll(".m").forEach((div, i) => {
     const m = d.messages[d.messages.length - 1 - i]; if (!m) return;   // the elements are newest-first (prerender)
+    div._msg = m;   // for a reply that quotes what was selected in it (selectedQuote)
     div.querySelector(".h").onclick = (e) => {   // an open message's name or "to" line shows its details; the rest of the header collapses it
       const det = div.querySelector(".hdet");
       if (det && !div.classList.contains("collapsed") && e.target.closest(".who2")) { det.hidden = !det.hidden; div.classList.toggle("det", !det.hidden); return; }
       div.classList.toggle("collapsed"); mountBodies(div, pre.docs);
     };
+    div.querySelectorAll(".hact [data-mact]").forEach((b) => b.onclick = (e) => {   // this message's own Reply, Reply all, Forward
+      e.stopPropagation(); const k = b.dataset.mact;
+      if (k === "forward") return openCompose({ forward: true, msg: m });
+      if (k === "more") return openMsgMenu(e, state.threads.get(key), m);
+      openReplySheet({ all: k === "replyall", msg: m });
+    });
     div.querySelectorAll(".qtog").forEach((b) => b.onclick = (e) => { e.stopPropagation(); toggleQuote(b, pre.docs); });
     wireTextLinks(div);
     // Resolved by the chip's own attachment and message ids, never by position: a prerendered thread can be older than the data it is
@@ -3823,16 +4134,19 @@ async function openThread(key, { reload = false, data = null } = {}) {
   wireLockBars(ms);
   mountInvites(ms, d, t);   // invitations: their card, once the calendar part is read
   ms.querySelector(".expall")?.addEventListener("click", (e) => { ms.querySelectorAll(".m.collapsed").forEach((x) => x.classList.remove("collapsed")); e.currentTarget.remove(); mountBodies(ms, pre.docs); });
+  drawDraftCards();   // its drafts, above the newest message
   ms.scrollTop = 0;   // the newest message is at the top
   if (!reload) { const rows = visibleThreads(); const i = rows.findIndex((x) => x.key === key); scheduleIdle(() => prefetchBodies([rows[i + 1], rows[i - 1]].filter(Boolean))); }
-  const last = [...d.messages].reverse().find((m) => !m.out) || d.messages[d.messages.length - 1];
+  const last = replyDefault(d.messages);
   // A conversation with no messages has nobody to reply to. This used to show the reply box BEFORE failing on `last.out`, so it kept the
   // previous conversation's recipient: a reply typed there would have gone to someone else.
-  if (!last) { state.replyTo = null; $("#replybox").style.display = "none"; if (!ms.querySelector(".m")) ms.innerHTML = `<div class="empty" style="padding:24px">This conversation has no messages.</div>`; return; }
-  state.replyTo = last;
+  if (!last) { state.replyTo = null; state.replyPick = null; $("#replybox").style.display = "none"; if (!ms.querySelector(".m")) ms.innerHTML = `<div class="empty" style="padding:24px">This conversation has no messages.</div>`; return; }
+  // A message picked on its header stays the one answered while the conversation is redrawn in place (a reply sent, new mail followed);
+  // opening the conversation again starts from the newest, unless its saved reply draft names another (draftFillReply).
+  const pick = reload && state.replyPick?.key === key ? d.messages.find((x) => x.id === state.replyPick.id) : null;
   $("#replybox").style.display = "grid";
   const from = t.kind === "gmail" ? t.account : (last.out ? last.identity : (last.identity || state.me.identities[0]?.email || ""));
-  $("#rfrom").value = from; $("#rname").value = nameFor(from); $("#rto").textContent = last.out ? last.to : (last.replyTo || last.fromAddr); $("#rall").checked = false; $("#rtext").value = sigFor(from); clearFiles($("#rfiles")); $("#rprev").style.display = "none"; syncBrand("#rfrom");
+  $("#rfrom").value = from; $("#rname").value = nameFor(from); if (state.replyEdit && state.replyEdit.key !== key) closeReplyEdit(); setReplyTarget(pick || last, !!pick && pick !== last); if (state.replyQuote && state.replyQuote.key !== key) setReplyQuote(null); $("#rall").checked = false; $("#rtext").value = sigFor(from); clearFiles($("#rfiles")); $("#rprev").style.display = "none"; syncBrand("#rfrom");
   if (!reload || editors.r.key !== key) draftEnterReply(key);   // and comes back when it is opened again, on any device
   if (t.unread && !reload) localAct(t, "read", { quiet: true });   // queued, retried and announced like any action
 }
@@ -3881,7 +4195,10 @@ async function cachedThread(t) { let rows = await idb.getByIndex("bodies", "thre
 // `pf:<key>` (see sw.js). This is where it is claimed: parsed with the account's own normalize(), written into the body cache, and
 // removed. So tapping a notification renders from local bytes instead of showing "Loading…" and waiting on Gmail.
 const PUSHED_MAX_AGE = 24 * 3600e3; // older than a day: the conversation has probably moved on, fetch it fresh
-async function pushedThread(t) {
+// `opened`: a conversation the user opened (openThread, not a reload). Only those are `open-thread:pushed`; the prefetch and an open
+// conversation following its row claim the same copy in the background, and their time is `pushed:background` (two
+// background claims of 3.9 s on Windows read as a slow notification open, while the one open there took 59 ms).
+async function pushedThread(t, { opened = false } = {}) {
   const t0 = performance.now();   // a real elapsed time: this path reads IndexedDB, parses and writes the body cache; it is not free
   try {
     const row = await idb.get("meta", "pf:" + t.key); const v = row?.v?.raw ? row.v : memStash.get(t.key); if (!v?.raw) return null;
@@ -3899,7 +4216,7 @@ async function pushedThread(t) {
     if (t.lastMsgId && !d.messages.some((m) => m.id === t.lastMsgId)) { drop(); return null; }
     await cacheThread(t, d);
     drop();                        // only now, once the body cache actually holds it: claim, cache, THEN delete
-    perf.record("open-thread:pushed", performance.now() - t0);   // was hard-coded 0: a metric that always reports 0 flatters the panel it feeds
+    perf.record(opened ? "open-thread:pushed" : "pushed:background", performance.now() - t0);   // was hard-coded 0: a metric that always reports 0 flatters the panel it feeds
     return d;
   } catch (_) { return null; }
 }
@@ -4039,7 +4356,214 @@ if (histDepth() > 0) scheduleHistorySync();   // a reload or a restored WebView 
 const closeThreadView = () => { $("#app").classList.remove("viewing", "replying"); };
 // On a phone the reply box is a sheet, closed until Reply (it took a third of the screen whether or not a reply was coming). It is a
 // layer of its own, so back closes the sheet before the conversation. Elsewhere it is always open and this only focuses it.
-function openReplySheet({ all } = {}) {
+// The message a reply answers when none is picked: the newest from someone else, else the newest.
+function replyDefault(msgs) { const ms = msgs || []; return [...ms].reverse().find((m) => !m.out) || ms[ms.length - 1] || null; }
+const replyDefaultHere = () => { const d = state.curThread; return d && d.key === state.cur ? replyDefault(d.messages) : state.replyTo; };
+// The message the reply box answers (its recipients, its quote, its In-Reply-To). `picked`: chosen on a message's header, not the
+// default; the box then says which, with a way back to the newest.
+function setReplyTarget(m, picked) {
+  state.replyTo = m || null; state.replyPick = picked && m ? { key: state.cur, id: m.id } : null;
+  $("#rto").textContent = m ? (m.out ? m.to : (m.replyTo || m.fromAddr)) : "";
+  const p = $("#rpick"); if (p) { p.hidden = !state.replyPick; $("#rpickw").textContent = state.replyPick ? `${m.out ? "your message" : senderName(m)}, ${when(m.date)}` : ""; }
+  if (typeof refreshReplyEdit === "function") refreshReplyEdit();
+}
+// Who a reply goes to by itself, and its subject: the message's sender (or, for your own message, whom it went to); with Reply all its
+// other recipients too, never your own addresses or the To people twice.
+function replyAuto(m, all, from) {
+  if (!m) return { to: [], cc: [], bcc: [], subject: "" };
+  const to = m.out ? splitAddrs(m.to) : [m.replyTo || m.fromAddr]; const toSet = new Set(to.map((a) => addrOf(a)));
+  const cc = all ? [...new Set((m.out ? splitAddrs(m.cc) : [...splitAddrs(m.to), ...splitAddrs(m.cc)]).filter((a) => !toSet.has(addrOf(a)) && addrOf(a) !== lc(from || "") && !isMine(addrOf(a))))] : [];
+  return { to, cc, bcc: [], subject: /^re:/i.test(m.subject || "") ? m.subject : "Re: " + (m.subject || "") };
+}
+// The reply box's To, Cc, Bcc and subject, changed by hand (Apple Mail's reply has them, Gmail's opens them from its
+// recipients): Edit shows them filled with what the reply would go to; a field not typed in follows Reply all and the message answered.
+// Undo changes goes back to who it goes to by itself. Kept in the reply's draft, and with a send that comes back.
+function openReplyEdit(vals = null) {
+  const m = state.replyTo; if (!m) return;
+  const auto = replyAuto(m, $("#rall").checked, $("#rfrom").value), v = vals || auto, j = (x) => (Array.isArray(x) ? x.join(", ") : x || "");
+  $("#rto2").value = j(v.to); $("#rcc").value = j(v.cc); $("#rbcc").value = j(v.bcc); $("#rsubj").value = v.subject ?? auto.subject;
+  state.replyEdit = { key: state.cur, dirty: vals ? { to: 1, cc: 1, bcc: 1, subject: 1 } : {} }; $("#reditbox").hidden = false; $("#redit").hidden = true;
+}
+function closeReplyEdit() { state.replyEdit = null; if ($("#reditbox")) { $("#reditbox").hidden = true; $("#redit").hidden = false; } }
+function refreshReplyEdit() {   // Reply all ticked, or another message answered: the fields not typed in follow
+  const e = state.replyEdit; if (!e || e.key !== state.cur) return;
+  const a = replyAuto(state.replyTo, $("#rall").checked, $("#rfrom").value);
+  if (!e.dirty.to) $("#rto2").value = a.to.join(", "); if (!e.dirty.cc) $("#rcc").value = a.cc.join(", "); if (!e.dirty.subject) $("#rsubj").value = a.subject;
+}
+const replyEdited = (key) => (state.replyEdit?.key === key ? { to: splitAddrs($("#rto2").value), cc: splitAddrs($("#rcc").value), bcc: splitAddrs($("#rbcc").value), subject: $("#rsubj").value.trim() } : null);
+if ($("#redit")) {
+  $("#redit").onclick = () => { openReplyEdit(); $("#rto2").focus(); };
+  $("#reditx").onclick = () => { closeReplyEdit(); if (replyWork()) draftTouched("r"); };
+  for (const [id, k] of [["#rto2", "to"], ["#rcc", "cc"], ["#rbcc", "bcc"], ["#rsubj", "subject"]]) $(id).addEventListener("input", () => { if (state.replyEdit) state.replyEdit.dirty[k] = 1; draftTouched("r"); });
+  $("#rall").addEventListener("change", refreshReplyEdit);
+}
+// A reply coming back (its draft, or a send that failed) answers the message it was written to, by id or Message-ID; the newest otherwise.
+function pickBack(key, pick) {
+  const d = state.curThread; if (!pick || !d || d.key !== key || state.cur !== key) return;
+  const ms = d.messages || [], m = (pick.id && ms.find((x) => x.id === pick.id)) || (pick.hdr && ms.find((x) => x.msgIdHdr === pick.hdr)) || null;
+  if (m) setReplyTarget(m, m !== replyDefault(ms));
+}
+if ($("#rpickx")) $("#rpickx").onclick = () => { setReplyTarget(replyDefaultHere(), false); if (replyWork()) draftTouched("r"); $("#rtext").focus(); };   // a page from before has no such line
+if ($("#rquotex")) $("#rquotex").onclick = () => { setReplyQuote(null); if (replyWork()) draftTouched("r"); $("#rtext").focus(); };
+// `msg`: a message's own Reply or Reply all (its header). Without one, the bar's Reply with nothing written yet answers the newest again.
+// ---------- a message as it arrived: Show original, Download message (.eml), Forward as attachment ----------
+// Gmail's "Show original" and "Download message", its and Apple Mail's "Forward as attachment". The bytes come from the hub: a hub
+// message from the copy it keeps, a Gmail one through the account's token (format=raw).
+const rawUrl = (t, m) => (t && t.kind === "gmail" ? `/api/gmail/raw/${encodeURIComponent(t.account)}/${encodeURIComponent(m.id)}` : `/api/raw/${encodeURIComponent(m.id)}`);
+const emlName = (m) => (String(m.subject || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "message") + ".eml";
+const EML_SRC = { kind: "hub", account: "hub" };   // attDownload reads it from its hub URL, a Gmail message's too (attBytes)
+async function rawBytes(t, m) {
+  const r = await fetch(rawUrl(t, m), { credentials: "same-origin" });
+  if (!r.ok) throw new Error(`Couldn't read the message as it arrived (${r.status})`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+function openMsgMenu(e, t, m) {
+  const mm = $("#menu"), phone = phoneUI();
+  const items = [["print", "Print", "print"], ["unread", "Mark unread from here", "unread"], ...(t && t.kind === "gmail" ? [["del", "Delete this message", "trash"]] : []), ["raw", "Show original", "file"], ["eml", "Download message (.eml)", "download"], ["fwdatt", "Forward as attachment", "forward"]];
+  mm.innerHTML = `<div class="mg">${items.map(([k, l, i]) => `<button data-mm="${k}">${ico(i)}${esc(l)}</button>`).join("")}</div>`;
+  mm.querySelectorAll("[data-mm]").forEach((b) => b.onclick = (ev) => { ev.stopPropagation(); mm.classList.remove("on"); const k = b.dataset.mm;
+    if (k === "print") return printMsgs(t, [m]);
+    // the app keeps unread per conversation: Mark unread from here marks the conversation, as the toolbar's Unread does (actFlow)
+    if (k === "unread") return actFlow(t, "unread");
+    if (k === "del") return deleteMessage(t, m);
+    if (k === "raw") return showOriginal(t, m);
+    if (k === "eml") return attDownload(EML_SRC, { name: emlName(m), mime: "message/rfc822", url: rawUrl(t, m) }, { confirmed: true });
+    if (k === "fwdatt") return forwardAsAttachment(t, m); });
+  mm.classList.toggle("sheet", phone); mm.classList.add("on"); mm.scrollTop = 0;
+  if (phone) { mm.style.left = mm.style.top = ""; }
+  else { const r = (e.target.closest("button") || e.target).getBoundingClientRect(); mm.style.left = Math.max(8, Math.min(r.left, window.innerWidth - mm.offsetWidth - 8)) + "px"; const h = mm.offsetHeight; mm.style.top = (r.bottom + 4 + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 4) : r.bottom + 4) + "px"; }
+  setTimeout(() => document.addEventListener("click", () => mm.classList.remove("on"), { once: true }), 0);
+}
+// The headers worth reading first, as Gmail's Show original lists them: who, when, the ids, and what the receiving server found of SPF,
+// DKIM and DMARC (the first Authentication-Results, the one nearest the reader).
+function rawSummary(text) {
+  const head = text.split(/\r?\n\r?\n/, 1)[0].replace(/\r?\n[ \t]+/g, " "), hv = (n) => (head.match(new RegExp(`^${n}:[ \\t]*(.*)$`, "mi")) || [])[1] || "";
+  const ar = hv("Authentication-Results"), res = (k) => ((ar.match(new RegExp(`\\b${k}=([a-z]+)`, "i")) || [])[1] || "").toUpperCase();
+  return [["Message ID", hv("Message-ID")], ["Created at", hv("Date")], ["From", hv("From")], ["To", hv("To")], ["Subject", hv("Subject")], ["SPF", res("spf")], ["DKIM", res("dkim")], ["DMARC", res("dmarc")]].filter(([, v]) => v);
+}
+async function showOriginal(t, m) {
+  let u8; try { u8 = await rawBytes(t, m); } catch (e) { return toast(e.message, 6000); }
+  const SHOW = 2 * 1024 * 1024, text = new TextDecoder("utf-8", { fatal: false }).decode(u8.subarray(0, SHOW));
+  let md = $("#rawmodal");
+  if (!md) { md = document.createElement("div"); md.className = "modal"; md.id = "rawmodal"; document.body.appendChild(md); }
+  md.innerHTML = `<div class="card rawcard"><div class="row"><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Original message</b><button class="ghost" id="rawcopy">Copy</button><button class="ghost" id="rawdl">Download</button><button class="ghost icon" id="rawx" aria-label="Close">${ico("close")}</button></div>`
+    + `<table class="rawsum">${rawSummary(text).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("")}</table>`
+    + (u8.length > SHOW ? `<div class="st-hint">The first 2 MB of ${(u8.length / 1048576).toFixed(1)} MB; Download has all of it.</div>` : "")
+    + `<pre class="rawtext"></pre></div>`;
+  md.querySelector(".rawtext").textContent = text;   // as text: nothing in it is markup here
+  const close = () => { md.classList.remove("on"); };
+  md.querySelector("#rawx").onclick = () => dropLayer("raw");
+  md.querySelector("#rawcopy").onclick = async () => { try { await navigator.clipboard.writeText(new TextDecoder().decode(u8)); toast("Copied"); } catch (_) { toast("Couldn't copy"); } };
+  md.querySelector("#rawdl").onclick = () => attDownload(EML_SRC, { name: emlName(m), mime: "message/rfc822", url: rawUrl(t, m) }, { confirmed: true });
+  md.classList.add("on"); pushLayer("raw", close);
+}
+// ---------- Print: one message, or the whole conversation, as Gmail prints them ----------
+// One page: the subject, then each message's From, date, To and Cc over its body. Each mail sits in its own declarative shadow root
+// (<template shadowrootmode>), so one mail's styles reach neither the page nor the next mail. Nothing in it runs: on the web it prints from
+// a sandboxed frame without scripts, and the Mac and Android apps print it in a web view with JavaScript off; its policy allows no script.
+const DSD = typeof HTMLTemplateElement !== "undefined" && Object.prototype.hasOwnProperty.call(HTMLTemplateElement.prototype, "shadowRootMode");
+function printMailHtml(m) {
+  const atts = (m.attachments || []).map((a) => ({ ...a, url: a.url || null }));
+  const h = cleanMailTags(proxyImages(mailTheme(m.html) === "paper" ? mailOnPaper(m.html) : m.html, atts, [], m.out ? 0 : m.date));
+  const d = new DOMParser().parseFromString(h, "text/html");   // inert: nothing in it loads or runs
+  const css = [...d.querySelectorAll("style")].map((x) => { const c = x.textContent; x.remove(); return c; }).join("\n").replace(/<\/style/gi, "<\\/style");
+  const bodyStyle = d.body.getAttribute("style") || "", bg = d.body.getAttribute("bgcolor");
+  const inner = `<style>:host{display:block}img{height:auto;max-width:100%}table{max-width:100%}pre{white-space:pre-wrap;overflow-wrap:break-word}${css}</style><div class="mb" style="${esc((bg ? `background-color:${bg};` : "") + bodyStyle)}">${d.body.innerHTML}</div>`;
+  return DSD ? `<div class="mx"><template shadowrootmode="open">${inner}</template></div>` : `<div class="mx">${inner}</div>`;
+}
+function printDoc(t, msgs) {
+  const subj = (msgs[0] && msgs[0].subject) || (t && t.subject) || "(no subject)";
+  const line = (k, v) => (v ? `<div class="pl"><span class="pk">${esc(k)}</span> ${esc(v)}</div>` : "");
+  const one = (m) => `<section class="pm"><div class="ph"><div class="pf">${esc(m.from || "")}</div><div class="pd">${esc(m.date ? new Date(m.date).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "")}</div></div>`
+    + line("To:", m.to) + line("Cc:", m.cc)
+    + ((m.attachments || []).filter((a) => !bodyImage(a, m.html)).length ? line("Files:", (m.attachments || []).filter((a) => !bodyImage(a, m.html)).map((a) => shownName(a.name)).join(", ")) : "")
+    + `<div class="pb">${m.html && htmlDepth(m.html, MAIL_MAX_DEPTH) <= MAIL_MAX_DEPTH ? printMailHtml(m) : `<pre>${esc(m.text || (m.html ? htmlAsText(m.html) : ""))}</pre>`}</div></section>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: ${frameImgSrc()}; style-src 'unsafe-inline' ${frameSheetSrc()}; font-src data: ${frameFontSrc()}; form-action 'none'; frame-src 'none'"><title>${esc(subj)}</title>`
+    + `<style>@page{margin:14mm}html{color-scheme:light}body{margin:0;color:#111;background:#fff;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}h1{font-size:18px;margin:0 0 4px}.pc{color:#555;margin-bottom:10px}`
+    + `.pm{border-top:1px solid #bbb;padding-top:8px;margin-top:12px}.ph{display:flex;gap:12px;justify-content:space-between;font-weight:600}.pd{font-weight:400;color:#444;white-space:nowrap}.pl{color:#444}.pk{color:#777}.pb{margin-top:8px}pre{white-space:pre-wrap;overflow-wrap:break-word;font:inherit;margin:0}</style></head>`
+    + `<body><h1>${esc(subj)}</h1><div class="pc">${msgs.length === 1 ? "1 message" : msgs.length + " messages"}</div>${msgs.map(one).join("")}</body></html>`;
+}
+async function printMsgs(t, msgs) {
+  if (!msgs.length) return toast("Nothing to print yet: the conversation is still loading.");
+  const html = printDoc(t, msgs), title = (msgs[0].subject || "Mail").slice(0, 120);
+  const mac = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.print;
+  if (mac) { mac.postMessage({ html, title }); return; }
+  if (NATIVE_MAC) return toast("Printing needs the Mac app's next update.", 6000);
+  if (nativeBridge) { try { await nativeBridge.call("print", { html, title }); } catch (e) { toast(/unknown op/.test(String(e && e.message)) ? "Printing needs the app's next update (Settings > About > Update)." : "Couldn't print: " + (e && e.message), 6000); } return; }
+  const fr = document.createElement("iframe");
+  fr.setAttribute("sandbox", "allow-same-origin allow-modals"); fr.setAttribute("aria-hidden", "true"); fr.tabIndex = -1;
+  fr.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none";
+  fr.onload = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (_) { toast("Couldn't print"); } setTimeout(() => fr.remove(), 1000); };
+  fr.srcdoc = html; document.body.appendChild(fr);
+}
+async function printConversation(t) {
+  if (!t) return; let d = await cachedThread(t).catch(() => null);
+  if (!d) { try { d = await adapterFor(t.account).thread(t.id); } catch (_) {} }
+  printMsgs(t, [...((d && d.messages) || [])].sort((a, b) => (a.date || 0) - (b.date || 0)));
+}
+// Forward all (Gmail's): a new message carrying every message of the conversation, oldest first, each under its forwarded header,
+// with every file they carried. As text: links keep their addresses (plainLinked); the forward of one message keeps its HTML.
+async function forwardAll(t) {
+  if (!t) return; let d = await cachedThread(t).catch(() => null);
+  if (!d) { try { d = await adapterFor(t.account).thread(t.id); } catch (_) {} }
+  const msgs = [...((d && d.messages) || [])].sort((a, b) => (a.date || 0) - (b.date || 0));
+  if (!msgs.length) return toast("Couldn't load the conversation. Nothing was opened; try again when it is on screen.", 6000);
+  const subj = (msgs[0].subject || t.subject || "").replace(/^(re|fwd?):\s*/i, "");
+  openCompose();
+  $("#csub").value = "Fwd: " + subj;
+  $("#ctext").value = sigFor($("#cfrom").value) + "\n\n" + msgs.map(fwdBlock).join("\n\n");
+  $("#cto").focus(); draftTouched("c");
+  const list = msgs.flatMap((m) => (m.attachments || []).filter((a) => !bodyImage(a, m.html)).map((a) => ({ a, m })));
+  if (!list.length) return;
+  $("#csend").disabled = true; toast(`Adding ${list.length === 1 ? "a file" : list.length + " files"} from the conversation…`, 4000);
+  const files = []; let missed = 0;
+  for (const { a, m } of list) { try { const bytes = await attBytes(t, { ...a, msgId: a.msgId || m.id }); files.push(new File([bytes], a.name || "attachment", { type: a.mime || "application/octet-stream" })); } catch (_) { missed++; } }
+  $("#csend").disabled = false;
+  if (files.length && $("#cmodal").classList.contains("on")) setFiles($("#cfiles"), [...$("#cfiles").files, ...files]);
+  if (missed) toast(`Couldn't add ${missed === 1 ? "one file" : missed + " files"} from the conversation; the rest are attached.`, 7000);
+}
+// Delete this message (Gmail's): the message goes to Gmail's Trash and the conversation is drawn again without it (the Gmail adapter
+// leaves trashed messages out of a conversation). The conversation's only message: the conversation goes to Trash, as Trash does.
+async function deleteMessage(t, m) {
+  if (!t || t.kind !== "gmail") return;
+  const d = await cachedThread(t).catch(() => null), n = d && d.messages ? d.messages.length : 0;
+  if (n <= 1) return actFlow(t, "trash");
+  try { await gapi(t.account, `messages/${encodeURIComponent(m.id)}/trash`, { method: "POST", body: "{}" }); }
+  catch (e) { return toast("Couldn't delete the message: " + (e?.message || e), 6000); }
+  await idb.delAll("bodies", (await idb.getByIndex("bodies", "threadKey", t.key).catch(() => [])).filter((r) => String(r.id) === String(m.id)).map((r) => r.key)).catch(() => {});
+  if (Array.isArray(t.shownIds)) t.shownIds = t.shownIds.filter((x) => String(x) !== String(m.id));
+  await reloadOpenThread(t.key);
+  toast("Message moved to Trash");
+}
+// A picture pasted into what you are writing (Gmail and Apple Mail take it): it joins the message's files, named for when it was pasted.
+// Text pastes as text; a paste with no file is left to the box.
+for (const [ta, inp] of [["#ctext", "#cfiles"], ["#rtext", "#rfiles"]]) {
+  const box = $(ta); if (!box) continue;
+  box.addEventListener("paste", (e) => {
+    const got = [...((e.clipboardData && e.clipboardData.files) || [])]; if (!got.length) return;
+    e.preventDefault();
+    const at = new Date(), stamp = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")} ${String(at.getHours()).padStart(2, "0")}.${String(at.getMinutes()).padStart(2, "0")}.${String(at.getSeconds()).padStart(2, "0")}`;
+    const named = got.map((f, i) => (/^image\//.test(f.type) && (!f.name || /^image\.\w+$/i.test(f.name)) ? new File([f], `Pasted ${stamp}${got.length > 1 ? " " + (i + 1) : ""}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "")}`, { type: f.type }) : f));
+    setFiles($(inp), [...$(inp).files, ...named]);
+    toast(named.length === 1 ? `Attached ${named[0].name}` : `Attached ${named.length} files`);
+  });
+}
+async function forwardAsAttachment(t, m) {
+  let u8; try { u8 = await rawBytes(t, m); } catch (e) { return toast(e.message, 6000); }
+  openCompose();
+  $("#csub").value = /^fwd?:/i.test(m.subject || "") ? m.subject : "Fwd: " + (m.subject || "");
+  setFiles($("#cfiles"), [new File([u8], emlName(m), { type: "message/rfc822" })]);
+  $("#cto").focus(); draftTouched("c");
+}
+function openReplySheet({ all, msg } = {}) {
+  // Text selected in one message when Reply is pressed: the reply answers that message and quotes that text only, as Apple Mail can
+  // ("Include all the text or just selected text from the original message"). With no selection, a reply quotes as
+  // before; pressing Reply again while writing keeps what was chosen.
+  const sq = selectedQuote(); const take = sq && (!msg || sq.m === msg) ? sq : null;
+  if (take && !msg) msg = take.m;
+  if (msg) { setReplyTarget(msg, msg !== replyDefaultHere()); if (replyWork()) draftTouched("r"); }
+  else if (state.replyPick && !replyWork()) setReplyTarget(replyDefaultHere(), false);
+  if (take) setReplyQuote(take.text); else if (!replyWork() || (msg && state.replyQuote && state.replyQuote.id !== msg.id)) setReplyQuote(null);
   if (!state.replyTo) return;   // a conversation with no message has no one to reply to
   if (all !== undefined) $("#rall").checked = all;   // Reply unticks a Reply all left from before (it stayed ticked;
   if (phoneUI() && !$("#app").classList.contains("replying")) { $("#app").classList.add("replying"); pushLayer("reply", () => $("#app").classList.remove("replying")); }
@@ -4260,9 +4784,9 @@ function openMenu(e, t, at = null) {   // at: {x, y}, a right-click's point (Mor
     ["trashall", `Trash all from ${t.fromAddr} (${n} ${senderScope()})`, "trash"],
     ["doneall", `Done all from ${t.fromAddr} (${n} ${senderScope()})`, "done"],
     ["trashrule", "Trash mail like this…", "trash"]] : [];
-  const convo = [["replylater", (p.replyLater.includes(t.key) ? "Remove from" : "Add to") + " Reply later", "replylater"], ["aside", (p.setAside.includes(t.key) ? "Remove from" : "Move to") + " Set aside", "aside"],
+  const convo = [["label", "Label as…", "tag"], ["move", "Move to…", "folder-open"], ["replylater", (p.replyLater.includes(t.key) ? "Remove from" : "Add to") + " Reply later", "replylater"], ["aside", (p.setAside.includes(t.key) ? "Remove from" : "Move to") + " Set aside", "aside"],
     ["mute", (p.muted.includes(t.key) ? "Unmute" : "Mute") + " this conversation", "mute"], ["prithread", (p.priorityThreads.includes(t.key) ? "Unmark" : "Mark") + " thread as priority", "star"],
-    ["rename", "Rename subject (only for you)", "compose"], ...(t.state === "trash" && t.kind === "hub" ? [["purge", "Delete forever", "trash"]] : [])];
+    ["rename", "Rename subject (only for you)", "compose"], ["fwdall", "Forward all", "forward"], ["print", "Print conversation", "print"], ...(t.state === "trash" && t.kind === "hub" ? [["purge", "Delete forever", "trash"]] : [])];
   const sorting = [["catpick", "Category: " + (CATS[cat] || "none"), CATS[cat] ? cat : "filter"], ...(t.fromAddr ? [["priority", "Priority sender: " + t.fromAddr, "star"]] : []), ["quiet", "Don't notify me about mail like this…", "notifications"]];
   m.innerHTML = tiles + group("This sender", sender) + group("This conversation", convo) + group("Sorting", sorting, " sm");
   const bind = () => m.querySelectorAll("[data-m]").forEach((b) => b.onclick = async (ev) => {
@@ -4272,7 +4796,7 @@ function openMenu(e, t, at = null) {   // at: {x, y}, a right-click's point (Mor
       b.outerHTML = `<div class="mchips">${[...Object.entries(CATS), ...(auto ? [["auto", "Automatic"]] : [])].map(([c, l]) => `<button data-m="cat:${c}"${c === cat ? ' class="on" aria-pressed="true"' : ""}>${esc(l)}</button>`).join("")}</div>`;
       return bind();
     }
-    m.classList.remove("on"); if (k === "quiet") return quietFor(t); if (k === "trashrule") return trashRuleFor(t); if (k === "mentionrule") return mentionRuleFor(t); if (k === "find") return openFind(); if (k === "forward") return openCompose({ forward: true }); if (k === "replyall") return openReplySheet({ all: true }); if (k === "purge" && !(await ask("Delete this conversation forever?", { ok: "Delete forever", danger: true }))) return; (ADVANCES.has(k) ? actFlow : act)(t, k); });   // spam/trash from the menu behave like the # key: gone, next one opens
+    m.classList.remove("on"); if (k === "quiet") return quietFor(t); if (k === "trashrule") return trashRuleFor(t); if (k === "mentionrule") return mentionRuleFor(t); if (k === "find") return openFind(); if (k === "print") return printConversation(t); if (k === "fwdall") return forwardAll(t); if (k === "forward") return openCompose({ forward: true }); if (k === "replyall") return openReplySheet({ all: true }); if (k === "purge" && !(await ask("Delete this conversation forever?", { ok: "Delete forever", danger: true }))) return; (ADVANCES.has(k) ? actFlow : act)(t, k); });   // spam/trash from the menu behave like the # key: gone, next one opens
   bind();
   m.onclick = (ev) => { if (!ev.target.closest("button")) ev.stopPropagation(); };   // a tap on a heading or between rows leaves it open
   m.classList.toggle("sheet", phone); m.classList.add("on"); m.scrollTop = 0;
@@ -4501,13 +5025,14 @@ const replyWork = () => { const v = ($("#rtext").value || "").trim(); return (!!
 function openUnsent() { const a = (state.unsent || []).shift(); if (a) reopenDraft(a); }
 function offerUnsent() { const n = (state.unsent || []).length; if (n) toast(n === 1 ? "A message that was not sent is waiting" : `${n} messages that were not sent are waiting`, 12000, openUnsent, "Open"); }
 async function reopenDraft(args) {
-  const d = args.draft || {}; const t = args.threadKey ? state.threads.get(args.threadKey) : null;
+  const d0 = args.draft || {}, d = args.fwdRef ? { ...d0, attachments: (d0.attachments || []).slice(0, args.ownAtt ?? Infinity) } : d0;   // the original's pictures and files are added again at its send
+  const t = args.threadKey ? state.threads.get(args.threadKey) : null;
   if (t && (args.replyTo || d.threadId) ? replyWork() : $("#cmodal").classList.contains("on") && composeWork()) { (state.unsent ||= []).push(args); draftFromArgs(args); toast(`"${d.subject || t?.subject || "A message"}" was not sent. It is in Drafts`, 12000, openUnsent, "Open"); return; }
   const files = (d.attachments || []).filter((a) => a && a.content && a.filename).map((a) => new File([Uint8Array.from(atob(a.content), (c) => c.charCodeAt(0))], a.filename, { type: a.type || "application/octet-stream" }));
-  if (t && (args.replyTo || d.threadId)) { await openThread(t.key); $("#rfrom").value = d.from || $("#rfrom").value; $("#rname").value = d.from_name || $("#rname").value; $("#rall").checked = d.mode === "all" || (Array.isArray(d.cc) && d.cc.length > 0); $("#rtext").value = args.typed ?? d.text ?? ""; if (files.length) setFiles($("#rfiles"), files); openReplySheet(); if (args.draftId) { editors.r.id = args.draftId; editors.r.rev = 0; } editors.r.revive = true; editors.r.sig = ""; draftFlush("r"); return; }
+  if (t && (args.replyTo || d.threadId)) { await openThread(t.key); pickBack(t.key, { id: args.replyTo || null, hdr: d.inReplyTo || null }); if (args.rcpt) openReplyEdit(args.rcpt); $("#rfrom").value = d.from || $("#rfrom").value; $("#rname").value = d.from_name || $("#rname").value; $("#rall").checked = d.mode === "all" || (Array.isArray(d.cc) && d.cc.length > 0); $("#rtext").value = args.typed ?? d.text ?? ""; if (files.length) setFiles($("#rfiles"), files); openReplySheet(); if (args.draftId) { editors.r.id = args.draftId; editors.r.rev = 0; } editors.r.revive = true; editors.r.sig = ""; draftFlush("r"); return; }
   openCompose({ draftId: args.draftId || null, draft: { ...d, text: args.typed ?? d.text, to: d.to && (Array.isArray(d.to) ? d.to.length : d.to) ? d.to : (t ? [t.out ? (t.to || "").split(",")[0].trim() : t.fromAddr] : []), subject: d.subject || (t ? (/^re:/i.test(t.subject || "") ? t.subject : "Re: " + (t.subject || "")) : "") } });
   if (files.length) setFiles($("#cfiles"), files); else clearFiles($("#cfiles"));
-  if (args.forwardOf) state.fwd = { t: { kind: "hub" }, m: { id: args.forwardOf } };
+  if (args.fwdRef) state.fwd = fwdFromRef(args.fwdRef); else if (args.forwardOf) state.fwd = { t: { kind: "hub" }, m: { id: args.forwardOf } };
   editors.c.revive = true; editors.c.sig = ""; draftFlush("c");   // back in Drafts, under its own id
 }
 // ---------- calendar invitations ----------
@@ -4853,24 +5378,47 @@ function sendSlips({ text, recips, files }) {
   }
   return out;
 }
+// Reply all to a message that does not name you: none of your addresses (your identities and their domains, your Gmail
+// and work accounts, the address it was delivered to) is in its To or Cc, so you were most likely Bcc'd, and Reply all tells everyone in
+// them that you got it. A list's mail never names you either, so a message from a list (List-Id, List-Unsubscribe) is left out, and so is
+// one with nobody in To or Cc (nobody to tell). An address is compared as Gmail delivers it: a +tag is still you, and so is a Gmail
+// address written with its dots moved or left out.
+const mailboxOf = (a) => { let [l = "", d = ""] = lc(a).split("@"); l = l.replace(/\+.*$/, ""); if (d === "googlemail.com") d = "gmail.com"; if (d === "gmail.com") l = l.replace(/\./g, ""); return l + "@" + d; };
+function replyAllUnnamed(m) {
+  if (!m || m.out || m.list) return false;
+  const named = parseAddrList(`${m.to || ""}, ${m.cc || ""}`).map((r) => lc(r.addr)).filter((a) => a.includes("@"));
+  if (!named.length) return false;
+  const doms = new Set((state.me?.identities || []).map((i) => lc(i.domain || String(i.email || "").split("@")[1] || "")).filter(Boolean));
+  const mine = new Set([...(state.me?.identities || []), ...(state.gmail || []), ...imapAccts()].map((x) => mailboxOf(x.email || "")).concat(m.identity ? [mailboxOf(m.identity)] : []));
+  return !named.some((a) => isMine(a) || mine.has(mailboxOf(a)) || doms.has(a.split("@")[1]));
+}
 // true: send. false: back to the message. `add(list)` puts the people found into the message's own fields (compose only).
-async function sendChecks({ text, recips, files, add = null }) {
+// `noSubject`: a new message with an empty subject; `bccAll`: Reply all to a message that did not name you.
+async function sendChecks({ text, recips, files, add = null, noSubject = false, bccAll = false }) {
   if (!recips.length || recips.every((r) => isMine(r.addr))) return true;
   if (!contactBook.list) { contactsReady(); await Promise.race([contactBook.building, new Promise((r) => setTimeout(r, 400))]); }   // who a greeted name is
-  const s = sendSlips({ text, recips, files }); if (!s.attach && !s.people.length) return true;
+  const s = sendSlips({ text, recips, files }); if (!s.attach && !s.people.length && !noSubject && !bccAll) return true;
   const lines = [];
+  if (bccAll) lines.push("You are not on the To or Cc line of this message, so you were probably Bcc'd. Reply all shows everyone on it that you got it.");
+  if (noSubject) lines.push("This message has no subject.");
   if (s.attach) lines.push(`You mention an attachment (“${s.attach}”), but nothing is attached.`);
   for (const p of s.people) lines.push(p.how === "greet" ? `You greet ${p.name}, but ${p.contact.name || p.name} (${p.contact.addr}) is not on this email.` : p.contact ? `You wrote “${p.verb} ${p.name}”, but ${p.contact.name || p.name} (${p.contact.addr}) is not on this email.` : `You wrote “${p.verb} ${p.name}”, but no one named ${p.name} is on this email.`);
   const addable = add ? s.people.filter((p) => p.contact) : [];
-  const v = await ask(lines.join("\n"), { ok: "Send anyway", cancel: "Go back", alt: addable.length && !s.attach ? `Add ${addable.map((p) => p.name).join(" and ")} and send` : "" });
+  const v = await ask(lines.join("\n"), { ok: "Send anyway", cancel: "Go back", alt: addable.length && !s.attach && !noSubject && !bccAll ? `Add ${addable.map((p) => p.name).join(" and ")} and send` : "" });
   if (v === "alt") { add(addable); return true; }
   return v === true;
 }
+// Undo send's window: 5 s, or 10, 20 or 30, as Gmail offers ("5, 10, 20, or 30 seconds", Gmail Help). Sending later
+// is not affected; a message queued offline waits for the network whatever the window.
+const UNDO_SEND = [5, 10, 20, 30];
+const undoSendS = () => (UNDO_SEND.includes(Number(prefs().undoSend)) ? Number(prefs().undoSend) : 5);
+const undoSendMs = () => (UNDO_SEND.includes(Number(prefs().undoSend)) ? Number(prefs().undoSend) * 1000 : Q.undoMs);   // Q.undoMs: 5 s (queue.js)
 async function queueSend(args) {
   if (state.maybeSent && !(await ask("A message may already have gone out once (the server's answer was lost). Send this one anyway?", { ok: "Send anyway", danger: true }))) return null;   // the message stays where it is, unsent
   state.maybeSent = null;
-  const row = await queue.add({ op: "send", account: args.gmail || "hub", threadKey: "send:" + uuid4(), notBefore: Date.now() + Q.undoMs, args });
-  toast(navigator.onLine ? "Sending in 5 s" : "Queued - sends when this app is open and online", Q.undoMs, async () => { if (queue.mem.get(row.key)?.sending) return toast("Too late to undo: it is already sending", 5000); await queue.remove(row.key); toast("Send cancelled"); reopenDraft(args); });
+  const undoMs = undoSendMs();
+  const row = await queue.add({ op: "send", account: args.gmail || "hub", threadKey: "send:" + uuid4(), notBefore: Date.now() + undoMs, args });
+  toast(navigator.onLine ? `Sending in ${Math.max(1, Math.round(undoMs / 1000))} s` : "Queued - sends when this app is open and online", undoMs, async () => { if (queue.mem.get(row.key)?.sending) return toast("Too late to undo: it is already sending", 5000); await queue.remove(row.key); toast("Send cancelled"); reopenDraft(args); });
   return row;
 }
 // After a reply goes (or is scheduled): its text, files, reply-all and preview start fresh. Reply-all stayed ticked, so the next reply in
@@ -4880,38 +5428,78 @@ async function queueSend(args) {
 function resetReplyBox(key, sentText) {
   if (state.cur !== key || ($("#rtext").value || "").trim() !== String(sentText || "").trim()) return;
   $("#rtext").value = ""; clearFiles($("#rfiles")); $("#rall").checked = false; $("#rprev").style.display = "none"; lpvReset("r"); setTimeout(offerUnsent, 5600);
+  if (state.replyPick) setReplyTarget(replyDefaultHere(), false);   // the next reply answers the newest again
+  setReplyQuote(null); closeReplyEdit();
 }
 async function sendReply(later) {
   const m = state.replyTo, t = state.threads.get(state.cur); if (!m || !t) return; const typedText = $("#rtext").value.trim(); let text = typedText;   // blank is allowed: Send sends
   // The reply box's draft, held from here: whatever the box holds after the awaits below may already be another conversation's.
   const dh = editors.r;
   const from = lc($("#rfrom").value), from_name = $("#rname").value; const all = $("#rall").checked;
+  const ed = replyEdited(t.key);   // To, Cc, Bcc and the subject changed by hand (openReplyEdit), or null
+  if (ed && !ed.to.length) return toast("Who is it to? To is empty.");
   const rto = m.out ? parseAddrList(m.to) : [{ addr: addrOf(m.replyTo || m.fromAddr), name: m.replyTo ? nameOf(m.replyTo) : nameOf(m.from) }];
-  const recips = [...rto, ...(all ? parseAddrList(`${m.to || ""}, ${m.cc || ""}`) : [])].filter((r) => r.addr && r.addr !== from);
+  const recips = ed ? parseAddrList([...ed.to, ...ed.cc, ...ed.bcc].join(", ")).filter((r) => r.addr) : [...rto, ...(all ? parseAddrList(`${m.to || ""}, ${m.cc || ""}`) : [])].filter((r) => r.addr && r.addr !== from);
+  const subj0 = /^re:/i.test(m.subject || "") ? m.subject : "Re: " + (m.subject || ""), subject = (ed && ed.subject) || subj0;
+  const sameSubj = (x) => String(x || "").replace(/^\s*((re|fwd?|aw|sv)\s*:\s*)+/i, "").trim().toLowerCase();   // Gmail threads a reply only under the same subject
   const filesNow = [...($("#rfiles").files || [])];   // taken before the checks' wait: the box may be another conversation's after it
-  if (!(await sendChecks({ text, recips, files: filesNow.length > 0 }))) return;
+  if (!(await sendChecks({ text, recips, files: filesNow.length > 0, bccAll: !ed && all && replyAllUnnamed(m) }))) return;
   if (editors.r !== dh || state.cur !== t.key || state.replyTo !== m) return toast("You moved to another conversation while the warning was open. Nothing was sent.", 8000);
+  // Send later's "Hold it if someone replies first": the box as a draft, taken now, while it is still this reply's; the
+  // hub puts it back in Drafts if someone writes first. Offered only where the hub can read the conversation: a hub conversation sent
+  // through the hub, a Gmail one from its own account.
+  const holdContent = later ? (({ files, ...c }) => c)(draftCaptureReply(t.key)) : null;
   let attachments, links;
-  const size = sendBodySize(text + (m ? quote(m) : ""), $("#rmd").checked, lpvFor("r", text));   // as it will be sent
+  const rq = state.replyQuote?.key === t.key ? state.replyQuote.text : null;   // the text selected when Reply was pressed (openReplySheet)
+  const lh = !noLetterhead("#rfrom") && !!brandFor(from);   // a letterhead reply: the hub frames it and quotes the original itself
+  const size = sendBodySize(text + (m ? quoteOf(m, rq) : ""), $("#rmd").checked, lpvFor("r", text));   // as it will be sent
   try { $("#rsend").disabled = true; ({ attachments, links } = await filesForSend(filesNow, from, size)); } catch (e) { $("#rsend").disabled = false; return toast(e.message || "Couldn't upload the large file. Nothing was sent.", 8000); }
   if (links.length) { text += dropBlock(links); toast(links.length > 1 ? `${links.length} large files go as links` : `${links[0].name} goes as a link`); }
   try {
     $("#rsend").disabled = true;
     const isGmailFrom = t.kind === "gmail" && state.gmail.some((x) => x.email === from);
     if (isGmailFrom) {
-      const to = m.out ? splitAddrs(m.to) : [m.replyTo || m.fromAddr]; const cc = all ? [...splitAddrs(m.to), ...splitAddrs(m.cc)].filter((a) => addrOf(a) !== from && !to.includes(a)) : [];
-      const draft = withPreviews(withFormat({ from, from_name, to, cc, subject: /^re:/i.test(m.subject || "") ? m.subject : "Re: " + (m.subject || ""), text: text + quote(m), attachments, ...replyHeaders(m), threadId: t.id, messageId: `${uuid4()}@mail.gmail.com` }, $("#rmd").checked), lpvFor("r", text));
-      if (later) return pickTime("Send at", async (due) => { await api("/api/schedule", { method: "POST", body: JSON.stringify({ kind: "send_later", account: from, due_at: due.toISOString(), draft: { raw: buildMime(draft), threadId: t.id, subject: draft.subject, to: draft.to.join(", ") } }) }); toast("Scheduled"); draftSent(dh); resetReplyBox(t.key, typedText); closeReplySheet(); });
-      if (!(await queueSend({ gmail: from, draft, typed: text, threadKey: t.key, archiveKey: sendReply.archive ? t.key : null, draftId: dh.id || undefined }))) { dropForget(links); return; } draftSent(dh); resetReplyBox(t.key, typedText); closeReplySheet(); focusAdvanceAfterSend(t.key); return;
+      const to = ed ? ed.to : m.out ? splitAddrs(m.to) : [m.replyTo || m.fromAddr]; const cc = ed ? ed.cc : all ? [...splitAddrs(m.to), ...splitAddrs(m.cc)].filter((a) => addrOf(a) !== from && !to.includes(a)) : [];
+      const thread = !ed || sameSubj(subject) === sameSubj(m.subject) ? { threadId: t.id } : {};   // a new subject starts a conversation of its own, as in Gmail
+      const draft = withPreviews(withFormat({ from, from_name, to, cc, ...(ed && ed.bcc.length ? { bcc: ed.bcc } : {}), subject, text: text + quoteOf(m, rq), attachments, ...replyHeaders(m), ...thread, messageId: `${uuid4()}@mail.gmail.com` }, $("#rmd").checked), lpvFor("r", text));
+      const canHold = from === t.account;
+      if (later) return pickTime("Send at", async (due, o = {}) => { const held = canHold && o.hold; await api("/api/schedule", { method: "POST", body: JSON.stringify({ kind: "send_later", account: from, due_at: due.toISOString(), draft: { raw: buildMime(draft), threadId: t.id, subject: draft.subject, to: draft.to.join(", ") }, ...(held ? { ref: t.id, hold: holdContent } : {}) }) }); toast(held ? "Scheduled; held if someone replies first" : "Scheduled"); draftSent(dh); resetReplyBox(t.key, typedText); closeReplySheet(); }, { hold: canHold });
+      if (!(await queueSend({ gmail: from, draft, typed: text, threadKey: t.key, ...(ed ? { rcpt: ed } : {}), archiveKey: sendReply.archive ? t.key : null, draftId: dh.id || undefined }))) { dropForget(links); return; } draftSent(dh); resetReplyBox(t.key, typedText); closeReplySheet(); focusAdvanceAfterSend(t.key); return;
     }
-    const hubDraft = withPreviews(withFormat({ text, mode: all ? "all" : "one", from, from_name, attachments, plain: noLetterhead("#rfrom") }, $("#rmd").checked), lpvFor("r", text));
+    const hubText = rq && !lh ? text + quoteOf(m, rq) : text;   // a hub reply quotes nothing unless text was selected
+    const hubDraft = withPreviews(withFormat({ text: hubText, mode: all ? "all" : "one", from, from_name, attachments, plain: noLetterhead("#rfrom"), letterhead: withLetterhead("#rfrom"), ...(rq && lh ? { quote: rq } : {}), ...(ed ? { to: ed.to, cc: ed.cc, bcc: ed.bcc, subject } : {}) }, $("#rmd").checked), lpvFor("r", text));
     // Send later builds the reply as Send now does: Markdown applied, and reply-all without your own addresses or the To people again
     // (it went out as raw markdown, Cc'd you, and doubled the To list into Cc on a reply to your own message;
-    if (later) return pickTime("Send at", async (due) => { const to = m.out ? splitAddrs(m.to) : [m.replyTo || m.fromAddr]; const toSet = new Set(to.map(addrOf)); const cc = all ? [...new Set((m.out ? splitAddrs(m.cc) : [...splitAddrs(m.to), ...splitAddrs(m.cc)]).filter((a) => !toSet.has(addrOf(a)) && !isMine(addrOf(a))))] : []; const draft = withFormat({ from, from_name, to, cc, subject: /^re:/i.test(m.subject || "") ? m.subject : "Re: " + (m.subject || ""), text, in_reply_to: m.msgIdHdr, attachments, plain: noLetterhead("#rfrom") }, $("#rmd").checked); await api("/api/schedule", { method: "POST", body: JSON.stringify({ kind: "send_later", account: "hub", due_at: due.toISOString(), draft }) }); toast("Scheduled"); draftSent(dh); resetReplyBox(t.key, typedText); closeReplySheet(); });
-    if (!(await queueSend({ replyTo: m.id, draft: hubDraft, threadKey: t.key, archiveKey: sendReply.archive ? t.key : null, draftId: dh.id || undefined }))) { dropForget(links); return; } draftSent(dh); resetReplyBox(t.key, typedText); closeReplySheet(); focusAdvanceAfterSend(t.key);
+    const canHold = t.kind === "hub";
+    if (later) return pickTime("Send at", async (due, o = {}) => { const held = canHold && o.hold; const to = ed ? ed.to : m.out ? splitAddrs(m.to) : [m.replyTo || m.fromAddr]; const toSet = new Set(to.map(addrOf)); const cc = ed ? ed.cc : all ? [...new Set((m.out ? splitAddrs(m.cc) : [...splitAddrs(m.to), ...splitAddrs(m.cc)]).filter((a) => !toSet.has(addrOf(a)) && !isMine(addrOf(a))))] : []; const draft = withFormat({ from, from_name, to, cc, ...(ed && ed.bcc.length ? { bcc: ed.bcc } : {}), subject, text: hubText, in_reply_to: m.msgIdHdr, attachments, plain: noLetterhead("#rfrom"), letterhead: withLetterhead("#rfrom"), ...(rq && lh ? { quote: rq } : {}) }, $("#rmd").checked); await api("/api/schedule", { method: "POST", body: JSON.stringify({ kind: "send_later", account: "hub", due_at: due.toISOString(), draft, ...(held ? { ref: t.id, hold: holdContent } : {}) }) }); toast(held ? "Scheduled; held if someone replies first" : "Scheduled"); draftSent(dh); resetReplyBox(t.key, typedText); closeReplySheet(); }, { hold: canHold });
+    if (!(await queueSend({ replyTo: m.id, draft: hubDraft, threadKey: t.key, ...(ed ? { rcpt: ed } : {}), archiveKey: sendReply.archive ? t.key : null, draftId: dh.id || undefined }))) { dropForget(links); return; } draftSent(dh); resetReplyBox(t.key, typedText); closeReplySheet(); focusAdvanceAfterSend(t.key);
   } catch (e) { toast(e.message); } finally { $("#rsend").disabled = false; }
 }
 const quote = (m) => `\n\nOn ${new Date(m.date).toLocaleString()}, ${m.from} wrote:\n` + plainOf(m).split("\n").map((l) => "> " + l).join("\n");
+const quoteOf = (m, sel) => (sel ? `\n\nOn ${new Date(m.date).toLocaleString()}, ${m.from} wrote:\n` + String(sel).split("\n").map((l) => "> " + l).join("\n") : quote(m));
+// The text selected inside one message of the open conversation, and that message; null for none, or a selection that is not all in
+// one message's body (its frame, or its text). Read when Reply is pressed: a click outside a frame leaves the frame's selection.
+function selectedQuote() {
+  for (const div of $$("#msgs .m")) {
+    const m = div._msg, b = div.querySelector(".b"); if (!m || !b) continue;
+    const docs = [document, ...[...b.querySelectorAll("iframe")].map((f) => { try { return f.contentDocument; } catch (_) { return null; } })];
+    for (const doc of docs) {
+      let sel = null; try { sel = doc && doc.getSelection(); } catch (_) {}
+      if (!sel || sel.isCollapsed || !sel.rangeCount) continue;
+      const r = sel.getRangeAt(0), box = doc === document ? b : doc.body;
+      if (!box || !box.contains(r.startContainer) || !box.contains(r.endContainer)) continue;
+      const text = sel.toString().replace(/\u00a0/g, " ").replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").replace(/\s+$/, "");
+      if (text.trim()) return { m, text: text.slice(0, 20000) };
+    }
+  }
+  return null;
+}
+// What a reply quotes when text was selected: kept for the conversation open now, shown above the box with a way to drop it.
+function setReplyQuote(text, key = state.cur) {
+  state.replyQuote = text ? { key, id: state.replyTo?.id || null, text } : null;
+  const w = $("#rquote"); if (!w) return;
+  w.hidden = !text; if (text) { const one = text.replace(/\s+/g, " ").trim(); $("#rquotew").textContent = "\u201c" + (one.length > 70 ? one.slice(0, 69) + "\u2026" : one) + "\u201d"; }
+}
 const FWD_MARK = "---------- Forwarded message ----------";
 // ---------- a forward that looks like the mail you got ----------
 // A forward the app built (from a Gmail account, or of a Gmail mail) carried only text: the original flattened, its buttons left as
@@ -4922,6 +5510,21 @@ const FWD_MARK = "---------- Forwarded message ----------";
 // address. The hub builds the same for a hub mail sent from a hub address (index.js forwardMessage). The forwarded block in the
 // compose box is text; when it has been edited (a number taken out, say), the edit wins and the forward goes as that text alone.
 const fwdBlock = (m) => `${FWD_MARK}\nFrom: ${m.from}\nDate: ${new Date(m.date).toLocaleString()}\nSubject: ${m.subject}\nTo: ${m.to}\n\n${plainLinked(m)}`;
+// A short fingerprint of a forwarded block (FNV-1a), kept with a forward's draft instead of the block itself (it can be 48 KB).
+function strHash(s) { let h = 0x811c9dc5; const t = String(s); for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36) + "." + t.length.toString(36); }
+// A forward as a draft or a queue row names it: the conversation, the message, and the block's fingerprint.
+function fwdRefOf(f) { return f && f.m?.id ? { key: f.t?.key || null, kind: f.t?.kind || null, msgId: f.m.id, bh: f.block ? strHash(String(f.block).trim()) : f.bh || null } : null; }
+function fwdFromRef(r) { return r && r.msgId ? { t: (r.key && state.threads.get(r.key)) || { kind: r.kind || "hub", key: r.key }, m: { id: r.msgId }, bh: r.bh || null } : null; }
+// The forwarded message read again, for a forward that comes back holding its id only: from the body cache, else its account. Null if not.
+async function fwdResolve(f) {
+  const key = f.t?.key; if (!key) return null; const i = key.indexOf("|");
+  let t = state.threads.get(key); if (!t && i > 0) { try { await ensureThreadLocal(key.slice(0, i), key.slice(i + 1)); } catch (_) {} t = state.threads.get(key); }
+  if (!t) return null;
+  const has = (d) => d && (d.messages || []).find((x) => String(x.id) === String(f.m.id));
+  let m = has(await cachedThread(t).catch(() => null));
+  if (!m) { try { m = has(await adapterFor(t.account).thread(t.id)); } catch (_) {} }
+  return m ? { ...f, t, m } : null;
+}
 // A mail's text with each link's address kept: "Sign Up <https://…>" where its HTML had a button (its own text part, when it has one).
 function plainLinked(m) {
   if (m.text || !m.html) return plainOf(m);
@@ -4945,7 +5548,6 @@ function fwdHtml(noteHtml, m) {
   const p = fwdParts(m.html), who = (v) => esc(v || "");
   return `<!doctype html><html><head><meta charset="utf-8">${p.styles}</head><body>${noteHtml}<br><div class="gmail_quote"><div dir="ltr" class="gmail_attr">---------- Forwarded message ---------<br>From: ${who(m.from)}<br>Date: ${who(new Date(m.date).toLocaleString())}<br>Subject: ${who(m.subject)}<br>To: ${who(m.to)}<br></div><br><br><div${p.look ? ` style="${p.look}"` : ""}>${p.inner}</div></div></body></html>`;
 }
-const b64OfBytes = (b) => { const u = b instanceof Uint8Array ? b : new Uint8Array(b); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 async function fwdBytes(t, m, a) {
   if (t?.kind === "gmail") return adapterFor(t.account).attachment(a.msgId || m.id, a.id);
   const r = await fetch(a.url || "/api/att/" + a.id, { credentials: "same-origin" }); if (!r.ok) throw new Error(`${a.name || "a file"}: ${r.status}`); return new Uint8Array(await r.arrayBuffer());
@@ -4985,11 +5587,12 @@ async function attachOriginal(t, m) {
   } catch (e) { toast("Couldn't add the original's files: " + (e?.message || e), 6000); }
   finally { $("#csend").disabled = false; }
 }
-function openCompose({ forward = false, draft = null, draftId = null, rev = 0 } = {}) {
+// `msg`: the message to forward, a message's own Forward; else the newest from someone else, whatever the reply box answers.
+function openCompose({ forward = false, msg = null, draft = null, draftId = null, rev = 0 } = {}) {
   perf.measure("compose-open", () => {});
   if ($("#cmodal").classList.contains("on") && composeWork()) draftFlush("c");   // the message already open is kept as a draft, not written over
   editors.c = newHandle("c"); if (draftId) { editors.c.id = draftId; editors.c.rev = rev; } draftStat(editors.c, "");
-  const t = state.threads.get(state.cur); const m = state.replyTo;
+  const t = state.threads.get(state.cur); const m = forward ? msg || replyDefaultHere() : null;
   if (draft) { $("#ctitle").textContent = "Draft"; $("#cmodal").classList.add("on"); $("#cfrom").value = draft.from || ""; $("#cname").value = draft.from_name || ""; syncBrand("#cfrom"); if (draft.plain && $("#cbrand")) $("#cbrand").checked = false; $("#cto").value = Array.isArray(draft.to) ? draft.to.join(", ") : (draft.to || ""); $("#ccc").value = Array.isArray(draft.cc) ? draft.cc.join(", ") : (draft.cc || ""); $("#cbcc").value = Array.isArray(draft.bcc) ? draft.bcc.join(", ") : (draft.bcc || ""); $("#csub").value = draft.subject || ""; $("#ctext").value = draft.text || ""; $("#cprev").style.display = "none"; pushLayer("compose", composeClosed); state.fwd = null; return; }
   $("#ctitle").textContent = forward ? "Forward" : "New message"; $("#cmodal").classList.add("on"); closeMenu(); pushLayer("compose", composeClosed);
   $("#cto").value = $("#ccc").value = $("#cbcc").value = ""; clearFiles($("#cfiles")); $("#cprev").style.display = "none";
@@ -5015,31 +5618,45 @@ async function sendCompose(later) {
   // A forward: the note is what is above the block. The block as it was written sends the original as it arrived: the
   // hub builds that for a hub mail from a hub address, forwardDraft for every other. An edited block (or one deleted) goes as the
   // text now in the box: the hub still adds the original's files to a hub forward, and nothing else of the original goes.
-  const fwd = state.fwd || null, at = fwd ? text.indexOf(FWD_MARK) : -1;
-  const asIs = !!fwd && at >= 0 && text.slice(at).trim() === String(fwd.block || "").trim();
+  let fwd = state.fwd || null; const at = fwd ? text.indexOf(FWD_MARK) : -1;
+  // A forward reopened from Drafts, or after a failed send, holds only the message's id and its block's fingerprint: it
+  // went as plain text, the original's HTML, pictures and links left behind. Its block left as written, the original is
+  // read again and the forward goes as it would have; if it cannot be read, nothing is sent.
+  let asIs = !!fwd && at >= 0 && (fwd.block ? text.slice(at).trim() === String(fwd.block).trim() : !!fwd.bh && strHash(text.slice(at).trim()) === fwd.bh);
+  if (fwd && at >= 0 && !fwd.block && !fwd.m?.html && (asIs || !fwd.bh)) {
+    const hubSide = fwd.t?.kind === "hub" && !isGmail;   // the hub reads the original itself
+    const full = asIs && hubSide ? null : await fwdResolve(fwd);
+    if (!asIs && full) asIs = text.slice(at).trim() === fwdBlock(full.m).trim();   // a draft kept before the fingerprint: its block against the original's
+    if (asIs && !hubSide) { if (!full) return toast("Couldn't load the message being forwarded. Nothing was sent; try again when it opens.", 8000); fwd = full; }
+  }
   let note = at >= 0 ? text.slice(0, at).replace(/\s+$/, "") : text;
   const hubFwd = fwd && fwd.t.kind === "hub" && !isGmail ? fwd.m.id : null;
   let body = hubFwd && asIs ? note : text;
   const rich = async (d) => (fwd && asIs && !hubFwd ? forwardDraft(d, fwd, note, $("#cmd").checked) : hubFwd && !asIs ? { ...d, as_typed: true } : d);
   const recips = parseAddrList([...to, ...cc, ...bcc].join(", "));
   const addPeople = (ps) => { if (editors.c !== dh || !$("#cmodal").classList.contains("on")) return; for (const p of ps) { const id = p.how === "greet" ? "#cto" : "#ccc"; const f = $(id), list = splitAddrs(f.value); list.push(p.contact.addr); f.value = list.join(", "); (p.how === "greet" ? to : cc).push(p.contact.addr); } };
-  if (!(await sendChecks({ text: fwd && at >= 0 ? note : text, recips, files: filesNow.length > 0 || !!fwd, add: addPeople }))) return;
+  if (!(await sendChecks({ text: fwd && at >= 0 ? note : text, recips, files: filesNow.length > 0 || !!fwd, add: addPeople, noSubject: !fwd && !subject.trim() }))) return;
   if (editors.c !== dh || !$("#cmodal").classList.contains("on")) return toast("The message changed while the warning was open. Nothing was sent.", 8000);
   let attachments, links;
   // the room is what the text and HTML this send will carry leave: built here as they will be, previews and Markdown in
   const size = sendBodySize(body + "\n" + dropBlock([{ name: "x", size: 0, url: "https://x", expires_at: new Date().toISOString() }]), $("#cmd").checked, fwd ? [] : lpvFor("c", body));
   try { $("#csend").disabled = true; ({ attachments, links } = await filesForSend(filesNow, from, size)); } catch (e) { $("#csend").disabled = false; return toast(e.message || "Couldn't upload the large file. Nothing was sent.", 8000); }
+  // A message attached as itself goes from the hub as a file: the hub's MIME writer base64-encodes every part, which RFC 2046 5.2.1 does
+  // not allow for message/rfc822 (buildMime, for Gmail, sends a 7-bit one as it is).
+  if (!isGmail) attachments = (attachments || []).map((a) => (/^message\/rfc822$/i.test(a.type || "") ? { ...a, type: "application/octet-stream" } : a));
   if (links.length) { const blk = dropBlock(links); note += blk; body = hubFwd && asIs ? note : at >= 0 ? text.slice(0, at).replace(/\s+$/, "") + blk + "\n\n" + text.slice(at) : text + blk; toast(links.length > 1 ? `${links.length} large files go as links` : `${links[0].name} goes as a link`); }
   try {
     $("#csend").disabled = true;
     if (later) return pickTime("Send at", async (due) => {
-      const fd = await rich(withPreviews(withFormat({ from, from_name, to, cc, bcc, subject, text: body, attachments, plain: noLetterhead("#cfrom") }, $("#cmd").checked), fwd ? [] : lpvFor("c", body))); const draft = isGmail ? { raw: buildMime(fd), subject, to: to.join(", ") } : hubFwd ? { ...fd, forward_of: hubFwd } : fd;
+      const fd = await rich(withPreviews(withFormat({ from, from_name, to, cc, bcc, subject, text: body, attachments, plain: noLetterhead("#cfrom"), letterhead: withLetterhead("#cfrom") }, $("#cmd").checked), fwd ? [] : lpvFor("c", body))); const draft = isGmail ? { raw: buildMime(fd), subject, to: to.join(", ") } : hubFwd ? { ...fd, forward_of: hubFwd } : fd;
       await api("/api/schedule", { method: "POST", body: JSON.stringify({ kind: "send_later", account: isGmail ? from : "hub", due_at: due.toISOString(), draft }) }); toast("Scheduled"); const same = editors.c === dh; draftSent(dh); if (same) finishCompose(); offerUnsent();
     });
     const md = $("#cmd").checked;
-    const draft = await rich(withPreviews(withFormat({ from, from_name, to, cc, bcc, subject, text: body, attachments, plain: noLetterhead("#cfrom"), messageId: isGmail ? `${uuid4()}@mail.gmail.com` : undefined }, md), fwd ? [] : lpvFor("c", body)));
+    const draft = await rich(withPreviews(withFormat({ from, from_name, to, cc, bcc, subject, text: body, attachments, plain: noLetterhead("#cfrom"), letterhead: withLetterhead("#cfrom"), messageId: isGmail ? `${uuid4()}@mail.gmail.com` : undefined }, md), fwd ? [] : lpvFor("c", body)));
     const dId = dh.id || undefined;
-    const row = hubFwd ? await queueSend({ forwardOf: hubFwd, draft, typed: text, draftId: dId }) : await queueSend({ gmail: isGmail ? from : null, draft, draftId: dId });
+    const fwdRef = fwdRefOf(fwd);   // a failed send comes back as this forward (reopenDraft, draftFromArgs)
+    const back = fwdRef ? { fwdRef, typed: text, md, ownAtt: (attachments || []).length } : {};   // ownAtt: the files that were the sender's own, before the original's were added
+    const row = hubFwd ? await queueSend({ forwardOf: hubFwd, ...back, draft, typed: text, draftId: dId }) : await queueSend({ gmail: isGmail ? from : null, ...back, draft, draftId: dId });
     if (!row) { dropForget(links); return; }   // "send anyway?" declined: the message stays open as it was (it was emptied;
     // The queue holds the message now; undo or a failure puts it back in Drafts. The window is emptied only if it is still this one: one
     // closed meanwhile, and another opened, keeps what is being written in it.
@@ -5087,11 +5704,54 @@ function draftKeys() { return draftStore.keys; }
 // This device's copy. A change that must outlive the page (a send's deletion, a save about to wait on uploads, the page hiding) is
 // written at once; the rest 300 ms later, once.
 function draftPersistNow() { clearTimeout(draftStore.persistT); draftStore.persistT = null; return idb.meta("drafts", { cursor: draftStore.cursor, list: [...draftStore.map.values()] }).catch(() => {}); }
+// The conversations with a draft, for the row's Draft mark: a reply's, and a forward's of one of its messages.
+const draftInThread = (d) => !!d.thread_key && (d.kind === "reply" || d.kind === "forward");
 function draftsChanged({ now = false } = {}) {
-  const keys = new Set(draftLive().filter((d) => d.kind === "reply" && d.thread_key).map((d) => d.thread_key));
+  const keys = new Set(draftLive().filter(draftInThread).map((d) => d.thread_key));
   const moved = keys.size !== draftStore.keys.size || [...keys].some((k) => !draftStore.keys.has(k)); draftStore.keys = keys;
   if (now) draftPersistNow(); else { clearTimeout(draftStore.persistT); draftStore.persistT = setTimeout(draftPersistNow, 300); }
+  drawDraftCards();
   return moved;
+}
+// The open conversation shows its own drafts, a reply's and a forward's, as cards above its newest message, where the message will be
+// once sent. On the phone the reply box is hidden until Reply, so a saved reply showed only in Drafts and as the row's
+// mark. A card names who the draft goes to, its first words, its files and when it was saved. Clicking it opens the draft where it is
+// written; Discard discards it with Undo, as the reply box's own button does. Not part of the prerendered page: drawn on each open and
+// on each change of the drafts, and left out when nothing changed, so saving while typing does not redraw it.
+function drawDraftCards() {
+  const ms = $("#msgs"); if (!ms) return;
+  const key = state.cur, first = key && state.curThread?.key === key ? ms.querySelector(".m") : null;
+  const list = first ? draftLive().filter((d) => draftInThread(d) && d.thread_key === key) : [];
+  const old = ms.querySelector(".dcards");
+  if (!list.length) { old?.remove(); return; }
+  const t = state.threads.get(key);
+  const cards = list.map((d) => {
+    const reply = d.kind === "reply", what = reply ? "Your reply" : "Your forward";
+    const who = unbidi(reply ? (d.to || (t ? rowPeer(t).label : "")) : String(d.to || "").split(",")[0].trim());
+    return `<div class="dcard" data-did="${esc(d.id)}" role="button" tabindex="0" aria-label="${what} draft${who ? " to " + esc(who) : ""}. Open it"><div class="dch"><span class="drafttag">Draft</span><span class="dcw">${what}${who ? ` to <bdi>${esc(who)}</bdi>` : reply ? "" : " (no recipients yet)"}</span>${d.n_files ? `<span class="hasatt" role="img" aria-label="Has files" title="${d.n_files} file${d.n_files > 1 ? "s" : ""}">${ico("attach")}</span>` : ""}<span class="dct">${when(Date.parse(d.updated_at) || 0)}</span></div><div class="dcs">${esc(d.snippet || "") || "Nothing written yet"}</div><div class="dca"><button type="button" class="ghost" data-dopen>${reply ? "Edit" : "Open"}</button><button type="button" class="ghost" data-ddis>Discard</button></div></div>`;
+  }).join("");
+  if (old && old.dataset.sig === cards) return;
+  const h0 = ms.scrollHeight, box = old || document.createElement("div");
+  box.className = "dcards"; box.dataset.sig = cards; box.innerHTML = cards;
+  if (!old) first.before(box);
+  if (ms.scrollTop > 0) ms.scrollTop += ms.scrollHeight - h0;   // reading further down: what is on screen stays where it was
+  box.querySelectorAll(".dcard").forEach((c) => {
+    const id = c.dataset.did;
+    c.onclick = (e) => { if (e.target.closest("[data-ddis]")) return; draftCardOpen(id); };
+    c.onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === c) { e.preventDefault(); draftCardOpen(id); } };
+    c.querySelector("[data-ddis]").onclick = (e) => { e.stopPropagation(); draftCardDiscard(id); };
+  });
+}
+// A reply the reply box already holds is shown there (opened, on the phone), not filled again from the saved copy: the box can hold
+// words typed since the last save. Any other draft opens as it does from Drafts.
+function draftCardOpen(id) {
+  const d = draftStore.map.get(id); if (!d || d.deleted) return;
+  if (d.kind === "reply" && editors.r.id === id && editors.r.key === d.thread_key && state.cur === d.thread_key) return openReplySheet();
+  openDraft(id);
+}
+function draftCardDiscard(id) {
+  if (editors.r.id === id && editors.r.key === state.cur) return $("#rdiscard").onclick();   // empties the box as well, and its Undo refills it
+  draftDiscard(id);
 }
 async function draftLoad() { try { const v = await idb.meta("drafts"); if (v && Array.isArray(v.list)) { draftStore.cursor = v.cursor || 0; for (const d of v.list) if (d && d.id && !draftStore.map.has(d.id)) draftStore.map.set(d.id, d); } } catch (_) {} draftsChanged(); }
 // What the list and the conversation rows show of a change; the open conversation and the reply box are not redrawn by it.
@@ -5110,12 +5770,13 @@ function draftSnippet(text, from) {
   return t.replace(/^\s*>.*$/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
 function draftCaptureCompose() {
-  const f = state.fwd; const fwd = f && f.m?.id ? { key: f.t?.key || null, kind: f.t?.kind || null, msgId: f.m.id } : null;
-  return { kind: fwd ? "forward" : "new", from: lc($("#cfrom").value.trim()), from_name: $("#cname").value, to: $("#cto").value, cc: $("#ccc").value, bcc: $("#cbcc").value, subject: $("#csub").value, text: $("#ctext").value, md: $("#cmd").checked, plain: !!noLetterhead("#cfrom"), fwd, title: $("#ctitle").textContent };
+  const fwd = fwdRefOf(state.fwd);
+  return { kind: fwd ? "forward" : "new", from: lc($("#cfrom").value.trim()), from_name: $("#cname").value, to: $("#cto").value, cc: $("#ccc").value, bcc: $("#cbcc").value, subject: $("#csub").value, text: $("#ctext").value, md: $("#cmd").checked, plain: !!noLetterhead("#cfrom"), letterhead: !!withLetterhead("#cfrom"), fwd, title: $("#ctitle").textContent };
 }
 function draftCaptureReply(key) {
   const t = state.threads.get(key) || {}; const subj = t.subject || "";
-  return { kind: "reply", key, from: lc($("#rfrom").value.trim()), from_name: $("#rname").value, all: $("#rall").checked, text: $("#rtext").value, md: $("#rmd").checked, plain: !!noLetterhead("#rfrom"), subject: /^re:/i.test(subj) ? subj : "Re: " + subj, to: $("#rto").textContent || "" };
+  const pick = state.replyPick?.key === key && state.replyTo ? { id: state.replyTo.id, hdr: state.replyTo.msgIdHdr || null } : null;   // the message it answers, when picked
+  return { kind: "reply", key, from: lc($("#rfrom").value.trim()), from_name: $("#rname").value, all: $("#rall").checked, text: $("#rtext").value, md: $("#rmd").checked, plain: !!noLetterhead("#rfrom"), letterhead: !!withLetterhead("#rfrom"), subject: /^re:/i.test(subj) ? subj : "Re: " + subj, to: $("#rto").textContent || "", pick, ...(state.replyQuote?.key === key ? { quote: state.replyQuote.text } : {}), ...(replyEdited(key) ? { rcpt: replyEdited(key) } : {}) };
 }
 const draftSnapCompose = () => ({ content: draftCaptureCompose(), files: [...$("#cfiles").files], work: composeWork() });
 const draftSnapReply = (key = editors.r.key) => ({ content: draftCaptureReply(key), files: [...$("#rfiles").files], work: replyWork() });
@@ -5339,10 +6000,10 @@ async function draftFilesInto(h, d, input) {
 async function draftFillCompose(h, d) {
   const c = d.content || {}; h.filling = true;
   try {
-    $("#cfrom").value = c.from || ""; $("#cname").value = c.from_name || ""; syncBrand("#cfrom"); if (c.plain && $("#cbrand")) $("#cbrand").checked = false;
+    $("#cfrom").value = c.from || ""; $("#cname").value = c.from_name || ""; syncBrand("#cfrom"); restoreBrand($("#cbrand"), c);
     $("#cto").value = c.to || ""; $("#ccc").value = c.cc || ""; $("#cbcc").value = c.bcc || ""; $("#csub").value = c.subject || ""; $("#ctext").value = c.text || ""; $("#cmd").checked = !!c.md;
     $("#ctitle").textContent = c.fwd ? "Forward" : c.title && c.title !== "New message" ? c.title : "Draft";
-    state.fwd = c.fwd && c.fwd.msgId ? { t: state.threads.get(c.fwd.key) || { kind: c.fwd.kind || "hub", key: c.fwd.key }, m: { id: c.fwd.msgId } } : null;
+    state.fwd = fwdFromRef(c.fwd);
     if ($("#cfiles").files.length) clearFiles($("#cfiles"));
     const c0 = draftCaptureCompose();
     const files = await draftFilesInto(h, d, $("#cfiles")); if (!files) return;
@@ -5354,8 +6015,10 @@ async function draftFillReply(h, d) {
   const c = d.content || {}; h.filling = true;
   try {
     if (c.from) { $("#rfrom").value = c.from; $("#rname").value = c.from_name || nameFor(c.from); syncBrand("#rfrom"); }
-    if (c.plain && $("#rbrand")) $("#rbrand").checked = false;
+    restoreBrand($("#rbrand"), c);
     $("#rall").checked = !!c.all; $("#rmd").checked = !!c.md; $("#rtext").value = c.text || "";
+    pickBack(h.key, c.pick); setReplyQuote(typeof c.quote === "string" && c.quote ? c.quote : null, h.key);
+    if (c.rcpt && typeof c.rcpt === "object") openReplyEdit(c.rcpt); else closeReplyEdit();
     const c0 = draftCaptureReply(h.key);
     const files = await draftFilesInto(h, d, $("#rfiles")); if (!files) return;
     h.sig = (d.pending || []).length ? "" : draftSig(h, c0, files); draftStat(h, "Draft");
@@ -5441,12 +6104,13 @@ addEventListener("visibilitychange", () => { if (document.hidden) { draftFlush("
 addEventListener("pagehide", () => { draftFlush("c"); draftFlush("r"); draftPersistNow(); });
 // A message that could not be reopened yet (another one was being written) is put in Drafts at once, so it outlives a restart.
 function draftFromArgs(args) {
-  const d = args.draft || {}; const t = args.threadKey ? state.threads.get(args.threadKey) : null; const reply = !!(t && (args.replyTo || d.threadId));
+  const d0 = args.draft || {}, d = args.fwdRef ? { ...d0, attachments: (d0.attachments || []).slice(0, args.ownAtt ?? Infinity) } : d0;
+  const t = args.threadKey ? state.threads.get(args.threadKey) : null; const reply = !!(t && (args.replyTo || d.threadId));
   const files = (d.attachments || []).filter((a) => a && a.content && a.filename).map((a) => new File([Uint8Array.from(atob(a.content), (c) => c.charCodeAt(0))], a.filename, { type: a.type || "application/octet-stream" }));
   const list = (v) => Array.isArray(v) ? v.join(", ") : v || "";
   const content = reply
-    ? { kind: "reply", key: t.key, from: lc(d.from || ""), from_name: d.from_name || "", all: d.mode === "all" || (Array.isArray(d.cc) && d.cc.length > 0), text: args.typed ?? d.text ?? "", md: !!d.html, plain: !!d.plain, subject: /^re:/i.test(t.subject || "") ? t.subject : "Re: " + (t.subject || ""), to: list(d.to) || (t.out ? t.to : t.fromAddr) || "" }
-    : { kind: args.forwardOf ? "forward" : "new", from: lc(d.from || ""), from_name: d.from_name || "", to: list(d.to), cc: list(d.cc), bcc: list(d.bcc), subject: d.subject || "", text: args.typed ?? d.text ?? "", md: !!d.html, plain: !!d.plain, fwd: args.forwardOf ? { key: null, kind: "hub", msgId: args.forwardOf } : null, title: "Draft" };
+    ? { kind: "reply", key: t.key, ...(args.rcpt ? { rcpt: args.rcpt } : {}), from: lc(d.from || ""), from_name: d.from_name || "", all: d.mode === "all" || (Array.isArray(d.cc) && d.cc.length > 0), text: args.typed ?? d.text ?? "", md: !!d.html, plain: !!d.plain, letterhead: !!d.letterhead, subject: /^re:/i.test(t.subject || "") ? t.subject : "Re: " + (t.subject || ""), to: list(d.to) || (t.out ? t.to : t.fromAddr) || "", pick: { id: args.replyTo || null, hdr: d.inReplyTo || null } }
+    : { kind: args.forwardOf || args.fwdRef ? "forward" : "new", from: lc(d.from || ""), from_name: d.from_name || "", to: list(d.to), cc: list(d.cc), bcc: list(d.bcc), subject: d.subject || "", text: args.typed ?? d.text ?? "", md: args.fwdRef ? !!args.md : !!d.html, plain: !!d.plain, letterhead: !!d.letterhead, fwd: args.fwdRef || (args.forwardOf ? { key: null, kind: "hub", msgId: args.forwardOf } : null), title: "Draft" };
   const h = newHandle(reply ? "r" : "c", reply ? t.key : null); h.id = args.draftId || draftUuid(); h.revive = true;
   return draftSave(h, { content, files, work: true });
 }
@@ -5492,7 +6156,7 @@ const SWIPE_SLOTS = [["swr", "right", "Swipe right", "short", true, false], ["sw
 // A row seen from above: the coloured panel is what the swipe uncovers (a right swipe uncovers the left edge), wider for a long one.
 const swipeGlyph = (right, long, c) => { const w = long ? 22 : 13, x = right ? 1 : 33 - w, cx = x + w / 2;
   return `<svg class="st-swg" viewBox="0 0 34 22" aria-hidden="true"><rect x="1" y="1" width="32" height="20" rx="5" style="fill:none;stroke:var(--mut);stroke-width:1.5;opacity:.55"/><rect x="${x}" y="1" width="${w}" height="20" rx="5" style="fill:${c}"/><path d="${right ? `M${cx - 4} 11h8m-3-3.5 3 3.5-3 3.5` : `M${cx + 4} 11h-8m3-3.5-3 3.5 3 3.5`}" style="fill:none;stroke:#fff;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round"/></svg>`; };
-const KEY_LABELS = { next: "Next conversation", prev: "Previous conversation", open: "Open", archive: "Done", trash: "Trash", star: "Pin", unread: "Mark unread", snooze: "Snooze", reply: "Reply", replyall: "Reply all", forward: "Forward", compose: "New message", search: "Search", select: "Select", palette: "Command palette", mute: "Mute", unsubscribe: "Unsubscribe", replylater: "Reply later", aside: "Set aside", back: "Back", readnext: "Mark read", selectall: "Select all shown", fromhere: "Select all from here" };
+const KEY_LABELS = { next: "Next conversation", prev: "Previous conversation", open: "Open", archive: "Done", trash: "Trash", star: "Pin", unread: "Mark unread", snooze: "Snooze", reply: "Reply", replyall: "Reply all", forward: "Forward", compose: "New message", search: "Search", select: "Select", palette: "Command palette", mute: "Mute", unsubscribe: "Unsubscribe", replylater: "Reply later", aside: "Set aside", back: "Back", readnext: "Mark read", selectall: "Select all shown", fromhere: "Select all from here", label: "Label as", move: "Move to" };
 const sGroup = (title, body, { hint = "", action = "", cls = "" } = {}) => `<div class="st-grp">${title || action ? `<div class="st-gh"><div class="st-gt">${title}${hint ? `<div class="st-hint">${hint}</div>` : ""}</div>${action}</div>` : ""}<div class="st-box ${cls}">${body}</div></div>`;
 // Settings → Sender rules → Address locks.
 function lockSettingsHtml() {
@@ -5683,13 +6347,19 @@ async function openSettings(want, o = {}) {
     trackers: trackersSection(),
     accounts: `<div id="imapformslot"></div>` + sGroup("Sidebar", sideAccounts().map((a) => {
           const def = a.id === "hub" ? "Domains" : a.id.startsWith("hub:") ? a.domain : a.kind === "gmail" ? ((state.gmail.find((g) => g.email === a.id) || {}).label || a.id.split("@")[0].replace(/\./g, " ")) : ((imapAcctsAll().find((x) => x.email === a.id) || {}).label || a.id);
-          const nd = (a.domains || hubDomains()).length, hint = a.id === "hub" ? `Your domains · ${nd} domain${nd === 1 ? "" : "s"}` : a.id.startsWith("hub:") ? "Your domain · " + a.addresses.map(esc).join(", ") : (a.kind === "gmail" ? "Gmail · " : "Work mailbox · ") + esc(a.id);
+          const nd = (a.domains || hubDomains()).length, hint = a.id === "hub" ? `Your domains · ${nd} domain${nd === 1 ? "" : "s"}` : a.id.startsWith("hub:") ? "Your domain · " + (a.addresses.length ? a.addresses.map(esc).join(", ") : "mail to any address at " + esc(a.domain)) : (a.kind === "gmail" ? "Gmail · " : "Work mailbox · ") + esc(a.id);
           return `<div class="st-row st-acct st-drag" data-side="${esc(a.id)}"><div class="st-rl"><button class="ghost icon st-grip" data-grip aria-label="Move ${esc(a.label)}: drag, or use the arrow keys" title="Drag to reorder">${ico("grip")}</button>${sAvatar(a.label, a.color)}<div style="min-width:0"><div class="st-rt">${esc(a.label)}</div><div class="st-hint">${hint}</div></div></div><div class="st-rc"><input type="color" class="st-color" data-scolor="${esc(a.id)}" value="${esc(hexOf(a.color))}" aria-label="Colour for ${esc(a.label)}"><input class="f" data-sname="${esc(a.id)}" value="${esc(acctNames()[a.id] || "")}" placeholder="${esc(def)}" maxlength="40" style="width:150px" aria-label="Name for ${esc(a.label)}"></div></div>`; }).join("")
         , { hint: "Drag to put the sidebar in your order. A name and a colour show in the sidebar and on each email; leave the name empty for the default." })
       // One switch per domain, where one switch split them all or none.
-      + (hubDomains().length > 1 ? sGroup("Domains", hubDomains().map((d, i) => { const own = ownRowDomains().has(d);
-          return `<div class="st-row"><label class="st-rl" for="ownrow${i}"><div class="st-rt">${esc(d)}</div><div class="st-hint">${own ? "Its own row in the sidebar" : "Under " + esc(acctNames().hub || "Domains")}</div></label><div class="st-rc"><input type="checkbox" class="tog" id="ownrow${i}" data-ownrow="${esc(d)}" ${own ? "checked" : ""} aria-label="Give ${esc(d)} its own row"></div></div>`; }).join(""),
-        { hint: `Switch a domain on to give it its own row in the sidebar. The rest stay together under ${esc(acctNames().hub || "Domains")}, each email named by its domain.` }) : "")
+      // And for each: a place in the main Inbox, in the counts and in notifications
+      + (hubDomains().length > 1 ? sGroup("Domains", hubDomains().map((d, i) => { const own = ownRowDomains().has(d), hubName = acctNames().hub || "Domains";
+          const inOff = (p.inboxOff || []).includes(d), cntOff = (p.countOff || []).includes(d), nt = (p.notifyByAccount || {})["hub:" + d] || "";
+          const NT = [["", "Same as " + hubName], ["all", "All new mail"], ["smart", "Smart"], ["priority", "Priority only"], ["none", "Nothing"]];
+          const said = [own ? "Its own row in the sidebar" : "Under " + esc(hubName), inOff ? "not in the Inbox" : "", cntOff ? "not counted" : "", nt === "none" ? "no notifications" : nt ? "notifications: " + NT.find((x) => x[0] === nt)[1] : ""].filter(Boolean).join(" · ");
+          return `<div class="st-row st-dom"><label class="st-rl" for="ownrow${i}"><div class="st-rt">${esc(d)}</div><div class="st-hint">${said}</div></label><div class="st-rc"><input type="checkbox" class="tog" id="ownrow${i}" data-ownrow="${esc(d)}" ${own ? "checked" : ""} aria-label="Give ${esc(d)} its own row"></div>`
+            + `<div class="st-domopts"><label class="st-dopt"><input type="checkbox" data-dominbox="${esc(d)}" ${inOff ? "" : "checked"}>In the Inbox</label><label class="st-dopt"><input type="checkbox" data-domcount="${esc(d)}" ${cntOff ? "" : "checked"}>In the counts</label>`
+            + `<label class="st-dopt">Notify ${sel("", NT, nt, `data-notify="hub:${esc(d)}" aria-label="Notifications for ${esc(d)}"`)}</label></div></div>`; }).join(""),
+        { hint: `Switch a domain on to give it its own row in the sidebar. The rest stay together under ${esc(acctNames().hub || "Domains")}, each email named by its domain. Off the Inbox, a domain's mail is still on its own row, in search, Sent and Archive; off the counts, it adds nothing to the app's badge or the Inbox number but still counts on its own row.` }) : "")
       + sGroup("Email accounts",
         state.me.identities.map((i) => `<div class="st-row st-acct"><div class="st-rl">${sAvatar(i.email, "var(--acc)")}<div><div class="st-rt">${esc(i.email)}</div><div class="st-hint">Your domain${i.display_name ? " · sends as " + esc(i.display_name) : ""}</div></div></div></div>`).join("")
         + state.gmail.map((g) => `<div class="st-row st-acct"><div class="st-rl">${sAvatar(acctNames()[g.email] || g.label || g.email, acctColors()[g.email] || g.color || colorFor(g.email))}<div style="min-width:0"><div class="st-rt">${esc(g.email)}</div><div class="st-hint">Gmail${g.status !== "active" ? ` · <span style="color:var(--danger)">${esc(g.status)}</span>` : ""}</div></div></div><div class="st-rc"><button class="ghost st-danger" data-goff="${esc(g.email)}">Disconnect</button></div></div>`).join("")
@@ -5697,7 +6367,8 @@ async function openSettings(want, o = {}) {
         { hint: "The addresses this app reads and sends from. Names and colours are set under Sidebar.", action: `<span style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">${state.gmailConfigured ? '<a id="gmailConnect" href="/auth/gmail" style="text-decoration:none"><button class="primary">Connect Gmail</button></a>' : ""}<button id="imapAdd">Add work account</button></span>` })
       + (state.gmailConfigured ? "" : sGroup("", sRow("Gmail connect is not configured on the Worker")))
       + sGroup("Sign out", sRow("Sign out of this device", '<button id="signout">Sign out</button>', "Mail cached here is wiped.") + sRow("Sign out everywhere", '<button id="signoutall" class="st-danger">Sign out everywhere</button>', "Every browser and phone has to sign in again, and this device is wiped.")),
-    general: sGroup("Writing", sRow("Compose in", sel("composemode", [["text", "Plain text"], ["markdown", "Markdown (sent as text + HTML)"]], composeMode()), "", "wide"))
+    general: sGroup("Writing", sRow("Compose in", sel("composemode", [["text", "Plain text"], ["markdown", "Markdown (sent as text + HTML)"]], composeMode()), "", "wide")
+      + sRow("Undo send", sel("undosend", UNDO_SEND.map((n) => [String(n), `${n} seconds`]), String(undoSendS())), "How long Undo is offered after Send. A message still waiting when the app is closed goes the next time it opens."))
       + sGroup("Links and duplicates", sToggle("chrome", p.openInChrome !== false, "Open links in Chrome", "Android: Chrome itself. Off: the in-app browser tab.") + sToggle("showdupes", !!p.showDupes, "Show Gmail copies of domain mail", "Normally hidden as duplicates.")),
     notifications: sGroup("This device",
         NATIVE ? sRow("Notifications", "", "Sent by the Sherit Mail app itself.") : !("Notification" in window) ? sRow("This browser has no notification support") :
@@ -5804,6 +6475,10 @@ async function openSettings(want, o = {}) {
     setPref("acctColors", colors).then(() => { render(); openSettings("accounts"); }); });
   // A domain's own row on or off. The old all-or-nothing switch, if it was ever on, gives way to the list it stood for. A view of an entry
   // that is gone goes to every account; a chip for a domain that left the Domains entry is dropped.
+  // A domain in or out of the main Inbox and the counts: synced like ownRows, so every device shows the same.
+  const domSwitch = (attr, k) => $$(`[data-${attr}]`).forEach((i) => i.onchange = async () => { const d = i.getAttribute(`data-${attr}`), l = new Set(prefs()[k] || []);
+    if (i.checked) l.delete(d); else l.add(d); await setPref(k, [...l].sort()); render(); updateBadge(); openSettings("accounts"); });
+  domSwitch("dominbox", "inboxOff"); domSwitch("domcount", "countOff");
   $$("[data-ownrow]").forEach((i) => i.onchange = async () => { const own = new Set(ownRowDomains()); if (i.checked) own.add(i.dataset.ownrow); else own.delete(i.dataset.ownrow);
     await setPref("ownRows", [...own].sort()); if (state.prefs.splitDomains) await setPref("splitDomains", false);
     const v = state.view; if (v.account && !sideAccounts().some((a) => a.id === v.account)) setView(v.kind, null); else if (v.dom) setView(v.kind, v.account, v.dom); else render(); openSettings("accounts"); });
@@ -5848,6 +6523,7 @@ async function openSettings(want, o = {}) {
   $("#snadd").onclick = () => { const name = $("#snname").value.trim(), text = $("#sntext").value; if (!name || !text) return; setPref("snippets", [...prefs().snippets.filter((s) => s.name !== name), { name, text }]).then(openSettings); };
   $$("[data-key]").forEach((i) => i.onchange = () => { const keys = { ...(prefs().keys || {}) }; if (i.value.trim()) keys[i.dataset.key] = i.value.trim(); else delete keys[i.dataset.key]; setPref("keys", keys); });
   $("#keysreset").onclick = () => setPref("keys", {}).then(openSettings);
+  $("#undosend").onchange = () => setPref("undoSend", Number($("#undosend").value));
   $("#composemode").onchange = () => { setPref("compose", $("#composemode").value); $$("#cmd, #rmd").forEach((x) => (x.checked = $("#composemode").value === "markdown")); };
   $("#notify").onchange = () => setPref("notify", $("#notify").value).then(() => toast("Notification policy: " + $("#notify").value));
   // The three slots are saved as one list, in order, without gaps or repeats.
@@ -6008,7 +6684,7 @@ const countIn = (text, q) => { let n = 0, i = -1; const t = String(text || "").t
 function findPaint(hits) {
   for (const w of find.wins) { try { w.CSS.highlights.delete("mhfind"); w.CSS.highlights.delete("mhcur"); } catch (_) {} } find.wins.clear();
   const byDoc = new Map(); for (const h of hits) if (h.r) { if (!byDoc.has(h.d)) byDoc.set(h.d, []); byDoc.get(h.d).push(h.r); }
-  for (const [d, rs] of byDoc) { const w = d.defaultView; try { w.CSS.highlights.set("mhfind", new w.Highlight(...rs)); find.wins.add(w); } catch (_) {} }
+  for (const [d, rs] of byDoc) { const w = d.defaultView; try { const hl = new w.Highlight(); for (const r of rs) hl.add(r); w.CSS.highlights.set("mhfind", hl); find.wins.add(w); } catch (_) {} }   // added one by one: new Highlight(...rs) overflows the call stack past ~110,000 matches
 }
 // keep: the card or row key the current match must stay in after a rescan (a message just expanded, rows just drawn); hold: keep the index
 function findScan({ keep = null, hold = false } = {}) {
@@ -6087,7 +6763,9 @@ document.addEventListener("keydown", (e) => {
   const flow = (action) => { if (t) actFlow(t, action); };
   // Its row stays in view: walking past the bottom of the list used to open conversations whose rows were scrolled off screen.
   const reveal = () => $(`.t[data-key="${cssEsc(state.cur)}"]`)?.scrollIntoView({ block: "nearest" });
-  const actions = { next: () => { if (rows[i + 1]) { openThread(rows[i + 1].key); reveal(); scheduleIdle(() => prefetchBodies([rows[i + 2]])); } }, prev: () => { if (rows[i - 1]) { openThread(rows[i - 1].key); reveal(); scheduleIdle(() => prefetchBodies([rows[i - 2]])); } }, archive: () => flow("done"), trash: () => flow("trash"), star: () => t && act(t, "star"), unread: () => t && act(t, "unread"), readnext: () => flow("read"), selectall: () => selectAll(), fromhere: () => selectFromHere(tk), snooze: () => t && act(t, "snooze"), reply: () => { if (t) openReplySheet({ all: false }); }, replyall: () => { if (t) openReplySheet({ all: true }); }, forward: () => t && openCompose({ forward: true }), compose: () => openCompose(), search: () => $("#q").focus(), select: () => t && toggleCheck(t.key), open: () => rows[i + (i < 0 ? 1 : 0)] && openThread(rows[Math.max(i, 0)].key), mute: () => t && act(t, "mute"), unsubscribe: () => t && act(t, "unsubscribe"), replylater: () => t && act(t, "replylater"), aside: () => t && act(t, "aside"), palette: () => openPalette() };
+  const actions = { next: () => { if (rows[i + 1]) { openThread(rows[i + 1].key); reveal(); scheduleIdle(() => prefetchBodies([rows[i + 2]])); } }, prev: () => { if (rows[i - 1]) { openThread(rows[i - 1].key); reveal(); scheduleIdle(() => prefetchBodies([rows[i - 2]])); } }, archive: () => flow("done"), trash: () => flow("trash"), star: () => t && act(t, "star"), unread: () => t && act(t, "unread"), readnext: () => flow("read"), selectall: () => selectAll(), fromhere: () => selectFromHere(tk), snooze: () => t && act(t, "snooze"), reply: () => { if (t) openReplySheet({ all: false }); }, replyall: () => { if (t) openReplySheet({ all: true }); }, forward: () => t && openCompose({ forward: true }), compose: () => openCompose(), search: () => $("#q").focus(), select: () => t && toggleCheck(t.key), open: () => rows[i + (i < 0 ? 1 : 0)] && openThread(rows[Math.max(i, 0)].key), mute: () => t && act(t, "mute"), unsubscribe: () => t && act(t, "unsubscribe"), replylater: () => t && act(t, "replylater"), aside: () => t && act(t, "aside"), palette: () => openPalette(),
+    label: () => { const ts = state.checked.size ? [...state.checked].map(threadFor).filter(Boolean) : t ? [t] : []; if (ts.length) openLabelPicker("label", ts); },
+    move: () => { const ts = state.checked.size ? [...state.checked].map(threadFor).filter(Boolean) : t ? [t] : []; if (ts.length) openLabelPicker("move", ts); } };
   // ↓ / ↑ walk the list the way Apple Mail's does: the next or previous conversation opens in the reading pane ,
   // exactly as j / k. Typing fields, menus and dialogs never get here, and a message the reader clicked into keeps its own arrows for
   // scrolling: its frame receives those keys, not this page.
@@ -6145,6 +6823,7 @@ function paletteCommands() {
   if (state.search) add("Save this search as a split", () => saveSplit(state.search), null, "Splits");
   if (t) {
     for (const [k, l] of [["archive", "Done"], ["trash", "Trash"], ["snooze", "Snooze"], ["remind", "Remind me"], ["star", t.starred ? "Unpin" : "Pin"], ["unread", "Mark unread"], ["read", "Mark read"], ["mute", prefs().muted.includes(t.key) ? "Unmute" : "Mute"], ["replylater", prefs().replyLater.includes(t.key) ? "Remove from Reply later" : "Reply later"], ["aside", prefs().setAside.includes(t.key) ? "Remove from Set aside" : "Set aside"], ["block", "Block sender"], ["priority", "Priority sender"], ["prithread", "Priority thread"], ["rename", "Rename subject"], ["cat:personal", "Category: Personal"], ["cat:notifications", "Category: Notifications"], ["cat:newsletters", "Category: Newsletters"], ...(t.unsub ? [["unsubscribe", "Unsubscribe"]] : []), ...(t.kind === "gmail" ? [["spam", "Report spam"]] : t.out ? [] : [["spam", "Spam: trash it and block the sender"]])]) add(l, () => act(t, k), keyFor(k), "This conversation");
+    add("Label as…", () => openLabelPicker("label", [t]), keyFor("label"), "This conversation"); add("Move to…", () => openLabelPicker("move", [t]), keyFor("move"), "This conversation");
     add("Reply", () => openReplySheet({ all: false }), keyFor("reply"), "This conversation"); add("Reply all", () => openReplySheet({ all: true }), keyFor("replyall"), "This conversation"); add("Forward", () => openCompose({ forward: true }), keyFor("forward"), "This conversation");
   }
   const ta = document.activeElement?.matches("textarea") ? document.activeElement : ($("#cmodal").classList.contains("on") ? $("#ctext") : ($("#replybox").style.display !== "none" ? $("#rtext") : null));
@@ -6421,9 +7100,9 @@ async function adoptOnResume() {
   if (native.length) primeStashes(native);
   const b = perf.boot; b.resumes = (b.resumes || 0) + 1; b.resumeFound = (b.resumeFound || 0) + r.found; b.resumeAdopted = (b.resumeAdopted || 0) + r.adopted;
   if (!r.adopted) return;
-  dropStalePrerenders(); applyMuted(); render(); updateBadge();   // a prerender cached before the new message must not be what a tap opens
+  dropStalePrerenders(); applyMuted();   // a prerender cached before the new message must not be what a tap opens
+  arrive(() => requestAnimationFrame(() => perf.record("resume:adopted-visible", performance.now() - t0)));   // one redraw with the rest
   followOpenThread().catch(() => {});   // nor what an open conversation keeps showing
-  requestAnimationFrame(() => perf.record("resume:adopted-visible", performance.now() - t0));
 }
 function renderSignedOut() { $("#threads").innerHTML = `<div class="empty"><p>Signed out.</p><a href="/auth/google"><button class="primary">Sign in with Google</button></a></div>`; $("#nav").innerHTML = ""; }
 // What sits over the conversation view when a notification opens one. The file preview, Settings, the side menu and a
@@ -6543,7 +7222,7 @@ async function ensureThreadLocal(acc, th) {
   bulkLogLoad();
   window.__ensureSearch = ensureSearch;   // NOT reset here: boot awaits IndexedDB first, and a search focused during that window has already started the engine
   if (queue.pending().length) { toast(`${queue.pending().length} pending action(s) resuming`); queue.kick(500); }   // loaded above, before adoption
-  scheduleIdle(backfillUnsub); backfillProof(); setTimeout(() => logoReport("boot"), 20000); scheduleIdle(() => settingsKept().then(() => settingsFetch()));   // the badge, and Settings ready to draw
+  scheduleIdle(backfillUnsub); backfillProof(); scheduleIdle(() => loadLabels()); setTimeout(() => logoReport("boot"), 20000); scheduleIdle(() => settingsKept().then(() => settingsFetch()));   // the badge, and Settings ready to draw
   onBroadcast((m) => { // another window of this app: apply its local changes, pick up its queue rows, honour its recent persists
     if (m.type === "thread") { const t = state.threads.get(m.key); if (t && !((t.updatedAt || 0) > (m.patch.updatedAt || 0))) { Object.assign(t, m.patch); idb.putAll("threads", [t]); clearTimeout(onBroadcast._t); onBroadcast._t = setTimeout(() => { render(); updateBadge(); }, 60); } }
     else if (m.type === "queue") queue.load().then(() => queue.kick(200)).catch(() => {});
@@ -6586,4 +7265,4 @@ async function ensureThreadLocal(acc, th) {
 })();
 
 // debug hook (also handy in the browser console)
-window.mh = { invites: { parseIcs, inviteWhen, whenText, rsvpIcs }, warmPictures, forwardDraft, syncDrafts, draftStore, editors, openDraft, draftFlush, idb, openThread, openCompose, openFind, closeFind, findStep, findState: find, actedElsewhere, imgDims, syncImgDims, applyImgDims, syncTrackers, urlHash, attOpen, attDownload, attRisk, attExpect, attSniff, attView, quoteSplitText, quoteSplitHtml, THREAD_ACTIONS, actionKey, gmailDelta, adapterFor, applyLocal, plainOf, openSettings, closeSettings, openImapForm, attHref, messageHtml, fillTrustAges, ensureThreadLocal, acceptStash, importNow, primeStashes, openUrl: (url) => { const u = new URL(url, location.origin); history.replaceState(history.state, "", u.pathname + u.search); return handleParams(); }, gmailTokens, contactBook, buildContactBook, parseAddrList, update, updateSafe, checkVersion, applyUpdate, sendSpeedReport, setImgPass, proxyImages, snapshot, idb, searchMore, serverSearch, applyLocal, queueSend, ask, askText, state, refresh, render, act, isHubCopy, mirrorHubCopies, catOf, prefs, visibleThreads, openThread, setView, perf, queue, localAct, prerendered, prefetchBodies, searchIndex, ensureSearch, backfillBodyIndex, openPalette, paletteCommands, fillVars, mdToHtml, buildMime, senderRule, focusReply, openMenuFor: (t) => openMenu({ target: document.body }, t), bootstrapAll, dropRowNode, writeSnapshotNow, markSnapshotDirty, pushLive, notePushMissed, notePushDelivered, pushLayer, dropLayer, closeMenu, layers, back: backLayer, bulk, bulkUndo, selectAll, selectFromHere, setFocus, counts, backfillUnsub, UNSUB_BACKFILL, refreshRowFromBodies, cachedThread, hub, syncHub, flushDeferredDeletes, threadFor, adoptServerRow, openExternal, chromeIntent, dismissNotifications, sweepNotifications, noteHandled, flushHandled, noteEndpoint, warmEndpoint, androidApp, syncPushSubscription, myPushId, pushOptOut, setPushOptOut, pushedThread, sweepPushStash, adoptPushStashes, rowFromStash };
+window.mh = { invites: { parseIcs, inviteWhen, whenText, rsvpIcs }, warmPictures, forwardDraft, syncDrafts, draftStore, editors, openDraft, draftFlush, reopenDraft, draftCaptureReply, openReplySheet, idb, openThread, openCompose, openFind, closeFind, findStep, findState: find, actedElsewhere, imgDims, syncImgDims, applyImgDims, syncTrackers, urlHash, attOpen, attDownload, attRisk, attExpect, attSniff, attView, quoteSplitText, quoteSplitHtml, THREAD_ACTIONS, actionKey, gmailDelta, adapterFor, applyLocal, plainOf, openSettings, closeSettings, openImapForm, attHref, messageHtml, fillTrustAges, ensureThreadLocal, acceptStash, importNow, primeStashes, openUrl: (url) => { const u = new URL(url, location.origin); history.replaceState(history.state, "", u.pathname + u.search); return handleParams(); }, gmailTokens, contactBook, buildContactBook, parseAddrList, update, updateSafe, checkVersion, applyUpdate, sendSpeedReport, setImgPass, proxyImages, snapshot, idb, searchMore, serverSearch, applyLocal, queueSend, ask, askText, state, refresh, render, act, isHubCopy, mirrorHubCopies, catOf, prefs, visibleThreads, openThread, setView, perf, queue, localAct, prerendered, prefetchBodies, searchIndex, ensureSearch, backfillBodyIndex, openPalette, paletteCommands, fillVars, mdToHtml, buildMime, senderRule, focusReply, openMenuFor: (t) => openMenu({ target: document.body }, t), bootstrapAll, dropRowNode, writeSnapshotNow, markSnapshotDirty, pushLive, notePushMissed, notePushDelivered, pushLayer, dropLayer, closeMenu, layers, back: backLayer, bulk, bulkUndo, selectAll, selectFromHere, setFocus, counts, backfillUnsub, UNSUB_BACKFILL, refreshRowFromBodies, cachedThread, hub, syncHub, flushDeferredDeletes, threadFor, adoptServerRow, openExternal, chromeIntent, dismissNotifications, sweepNotifications, noteHandled, flushHandled, noteEndpoint, warmEndpoint, androidApp, syncPushSubscription, myPushId, pushOptOut, setPushOptOut, pushedThread, sweepPushStash, adoptPushStashes, rowFromStash, loadLabels, labelList, labelNamesOf, openLabelPicker, applyLabels, moveTo, runLabel };

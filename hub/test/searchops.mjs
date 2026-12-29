@@ -89,6 +89,31 @@ r = await ids("pizza"); check(same(r, []), `… and not without it (${r})`);
 r = await ids('subject:"rocket report" in:trash'); check(same(r, [TR]), `a quoted phrase with an operator (${r})`);
 r = await ids("rocket in:lalala"); check(same(r, []), `an in: Gmail does not know stays a word, as before (${r})`);
 
+// label: and -label: the user's labels are "l:" + a name in threads.labels, beside the hub's own markers.
+sq.prepare("UPDATE threads SET labels = ? WHERE id LIKE ?").run('["l:Data Brokers","locked-out"]', IN + "%");
+sq.prepare("UPDATE threads SET labels = ? WHERE id LIKE ?").run('["l:receipts"]', AR + "%");
+sq.prepare("UPDATE threads SET labels = ? WHERE id LIKE ?").run('["l:Trips/2026"]', TR + "%");
+r = await ids('label:"Data Brokers"'); check(same(r, [IN]), `label:"Data Brokers" lists the conversation carrying it (${r})`);
+r = await ids("label:data-brokers"); check(same(r, [IN]), `… Gmail's own spelling, label:data-brokers, too (${r})`);
+r = await ids('rocket -label:"data brokers"'); check(same(r, [AR, SN, SE, PI, OLD]), `-label: leaves it out (${r})`);
+r = await ids("label:Receipts in:anywhere"); check(same(r, [AR]), `case does not matter (${r})`);
+r = await ids("label:trips-2026 in:trash"); check(same(r, [TR]), `a slash in a name reads as a hyphen, as Gmail's (${r})`);
+r = await ids("label:locked-out"); check(same(r, []), `the hub's own markers are not labels (${r})`);
+const lab = async (body) => { const res = await mod.default.fetch(new Request("https://hub.example/api/threads/labels", { method: "POST", headers: { Cookie: COOKIE, "content-type": "application/json", Origin: "https://hub.example" }, body: JSON.stringify(body) }), env, { waitUntil: () => {} }); return { status: res.status, j: await res.json().catch(() => null) }; };
+const labelsOf = (pre) => JSON.parse(sq.prepare("SELECT labels FROM threads WHERE id LIKE ?").get(pre + "%").labels || "null");
+const SNID = SN + "-0000-0000-0000-000000000004", INID = IN + "-0000-0000-0000-000000000001", ARID = AR + "-0000-0000-0000-000000000002";
+let lr = await lab({ ids: [SNID], add: ["Data Brokers"] });
+r = await ids('label:"Data Brokers"'); check(lr.status === 200 && lr.j?.changed === 1 && same(r, [IN, SN]), `POST /api/threads/labels puts a label on (${lr.status} ${JSON.stringify(lr.j)}; ${r})`);
+lr = await lab({ ids: [INID], remove: ["DATA BROKERS"] });
+check(lr.status === 200 && JSON.stringify(labelsOf(IN)) === '["locked-out"]', `… takes one off whatever its case, and leaves the hub's markers (${JSON.stringify(labelsOf(IN))})`);
+lr = await lab({ ids: [ARID], add: ["Receipts", "Taxes"] });
+const arl = labelsOf(AR); check(arl.length === 2 && arl.includes("l:Receipts") && arl.includes("l:Taxes"), `… adding a name already there in another case replaces it, one entry each (${JSON.stringify(arl)})`);
+lr = await lab({ ids: [ARID], remove: ["receipts", "taxes"] });
+check(labelsOf(AR) === null, `… and the last one off leaves no labels (${JSON.stringify(labelsOf(AR))})`);
+lr = await lab({ ids: [SNID], add: ['Bad "quote"\u0007  name'] });
+check(JSON.stringify(labelsOf(SN)) === '["l:Data Brokers","l:Bad quote name"]', `a name loses quotes and control characters, its spaces made one (${JSON.stringify(labelsOf(SN))})`);
+check((await lab({ ids: [], add: ["x"] })).status === 400 && (await lab({ ids: [SNID] })).status === 400 && (await lab({ ids: ["not-a-uuid"], add: ["x"] })).status === 400, "no ids, nothing to change, or a malformed id: 400");
+
 // The two parsers, one table. The device's runs in a VM over client/store.js as the page loads it.
 const ctx = vm.createContext({ console, Date, Math, Number, String, JSON, Object, Array, Map, Set, RegExp, setTimeout, clearTimeout });
 vm.runInContext(readFileSync(HUB + "src/client/store.js", "utf8") + "\n;globalThis.__p = typeof parseSearch === 'function' ? { parseSearch, serverQuery } : null;", ctx);
@@ -99,7 +124,8 @@ if (dev && hubp) {
     "is:unread", "is:read", "-is:unread", "is:pinned", "-is:starred", "has:attachment", "has:attachments", "-has:attachment", "in:lalala", "is:important", "has:drive",
     "after:2026/11/01", "after:2026-11-01", "after:11/01/2026", "before:1794000371", "after:2026/13/01", "after:2026/02/30", "older_than:2d", "newer_than:3m", "newer_than:1y",
     "older_than:2026/01/01", "after:2d", "-after:2026/11/01", "-older_than:1d", "newer:2026/11/01 older:2026/11/05", "after:2026/11/01 after:2026/11/03 before:2026/11/09 before:2026/11/07",
-    'subject:"in:trash" from:bob', '"hello there" in:archive -word', "account:x in:trash", "IN:TRASH IS:UNREAD", "in:", "-", "in:trash  extra   spaces"];
+    'subject:"in:trash" from:bob', '"hello there" in:archive -word', "account:x in:trash", "IN:TRASH IS:UNREAD", "in:", "-", "in:trash  extra   spaces",
+    'label:"Data Brokers"', "-label:Receipts rocket", "label:", 'label:""', 'label:"a b" in:trash', '-label:"x y" -in:inbox', "LABEL:Work", '-"not a label"', 'from:"a b"'];
   const norm = (s) => JSON.stringify({ ...s, in: [...s.in], notIn: [...s.notIn], want: [...s.want] });
   const diff = T.filter((q) => norm(dev.parseSearch(q, NOW)) !== norm(hubp(q, NOW)));
   check(!diff.length, `the device and the hub read ${T.length} queries the same way${diff.length ? ": " + diff.join(" | ") : ""}`);
@@ -117,6 +143,9 @@ if (dev && hubp) {
   s = P("newer_than:1y"); check(s.after === Date.UTC(2025, 10, 8, 12), `newer_than:1y (${s.after})`);
   s = P("-after:2026/11/01"); check(s.before === Date.UTC(2026, 10, 1) && s.after === null, `-after: is before: (${norm(s)})`);
   s = P("after:2026/11/01 after:2026/11/03 before:2026/11/09 before:2026/11/07"); check(s.after === Date.UTC(2026, 10, 3) && s.before === Date.UTC(2026, 10, 7), `the narrowest of each end (${norm(s)})`);
+  s = P('rocket label:"Data Brokers" -label:Receipts'); check(s.text === "rocket" && s.labels.join() === "Data Brokers" && s.notLabels.join() === "Receipts" && s.ops, `label: and -label:, the name as typed (${norm(s)})`);
+  s = P('label: label:"" -"a b"'); check(!s.labels.length && s.text === 'label: label:"" -"a b"', `an empty label: stays a word, and a negated phrase is as before (${norm(s)})`);
+  check(dev.serverQuery('rocket label:"Data Brokers" -label:Receipts', NOW) === 'rocket label:"Data Brokers" -label:"Receipts"', `serverQuery sends labels quoted, Gmail's way (${dev.serverQuery('rocket label:"Data Brokers" -label:Receipts', NOW)})`);
   const g = dev.serverQuery("rocket in:done is:pinned has:attachments newer_than:2d -in:inbox", NOW);
   check(g === `rocket in:archive -in:inbox is:starred has:attachment after:${ep(NOW - 2 * DAY)}`, `serverQuery: Gmail's spelling, dates as epoch seconds (${g})`);
   check(dev.serverQuery("rocket  report", NOW) === "rocket  report", "serverQuery leaves a query with no operator as typed");

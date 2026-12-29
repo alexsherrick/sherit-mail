@@ -41,7 +41,7 @@ const spyTrackerName = (u) => { for (const [name, rx] of SPY_TRACKERS) if (rx.te
 // localhost targets, DNS answers checked for private addresses.
 // An image opened through /api/img may be 16 MiB; arrival prefetch keeps 8 MiB, since it buffers four images at once beside the raw
 // message. 8 MiB refused a newsletter's 8,538,982-byte hero GIF from Klaviyo.
-const IMG_MAX = 16 * 1024 * 1024, PREFETCH_IMG_MAX = 8 * 1024 * 1024;
+const IMG_MAX = 16 * 1024 * 1024, PREFETCH_IMG_MAX = 8 * 1024 * 1024, SVG_MAX = 4 * 1024 * 1024;   // SVG_MAX: a mail's SVG is read whole to be checked
 // A picture fetched at a first open is kept only within the day allowance arrival prefetch draws on (prefetchAllowance, read at most once
 // a minute per isolate and drawn down here), and only one picture over PREFETCH_IMG_MAX at a time per isolate. Keeping one costs about
 // four copies while a slow device drains it, ~64 MiB at the 16 MiB cap, and the isolate also receives mail.
@@ -226,7 +226,7 @@ async function dkimHeadersVerified(raw) {
     // A valid signature (RFC 8058 section 4 asks for one) includes its body hash: the body as signed must hash to bh=.
     const bh = (tags.bh || "").replace(/\s+/g, "");
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", binBytes(dkimBody(body, bc === "relaxed", tags.l))));
-    if (!bh || btoa(String.fromCharCode(...digest)) !== bh) continue;
+    if (!bh || b64u8(digest) !== bh) continue;
     const canon = (f, value = f.value) => relaxed ? dkimRelaxed(f.name, value) : `${f.name}:${value}`;
     const used = new Set(); let data = "";
     for (const name of h) { for (let i = fields.length - 1; i >= 0; i--) { const f = fields[i]; if (used.has(i) || lc(f.name.trim()) !== name) continue; used.add(i); data += canon(f) + "\r\n"; break; } }
@@ -274,10 +274,106 @@ function rawHeaderAll(raw, name) {
 // covers. Every verdict passed in must name the signature (Cloudflare's Authentication-Results and its ARC copy, as lockAuth reads them).
 // Measured 2026-10-21 on my Gmail: 107 of 108 one-click senders pass this; the other failed DKIM outright.
 // Does the receiving server's DMARC verdict prove this From address's domain: `dmarc=pass` with header.from EXACTLY that domain, in the
-// stamp of the server named? What an unsubscribe's block, Newsletters filing and sweep of the sender's other mail need.
+// stamp of the server named? It reads Cloudflare's stamps only. Every Gmail stamp is read by dmarcProvesForUnsub below:
+// a Gmail unsubscribe's block, filing and sweep, which also take the organizational domain with the From domain's own signature, and,
+// with no signatures (the exact rule alone), the logo looked up at arrival and the Spam rescue for mention rules.
 function dmarcProves(ar, server, addr) {
   const a = String(ar || "").replace(/\s+/g, " ").trim().toLowerCase(), dom = (String(addr || "").toLowerCase().split("@")[1] || "");
   return a.startsWith(server + ";") && dmarcPassFor(a, dom);
+}
+// The same verdict for a Gmail unsubscribe's block, Newsletters filing and sweep, which also accepts a pass Gmail writes
+// under the From domain's organizational domain. RFC 7489 11.1 gives header.from as "the domain portion of the RFC5322.From field";
+// Gmail writes the organizational domain there for a subdomain sender (From …@send.stickershop.example: "dmarc=pass (p=QUARANTINE
+// sp=QUARANTINE dis=NONE) header.from=stickershop.example"). Cloudflare writes the From's own domain, so hub mail keeps dmarcProves.
+// A parent pass alone proves nothing about the From domain: relaxed alignment (RFC 7489 3.1.1) lets whoever signs for ANY subdomain of
+// the organization pass for every other one. So it counts only when Gmail's same stamp also passed a DKIM signature
+// whose d= is exactly the From domain, read from that signature itself (dkimSigOf: Gmail writes header.i, never header.d, and an i=
+// under a parent's d= is the parent's signature). That signature is the proof: the From domain's own key signed the
+// message (DKIM strict alignment). orgDomain() naming the parent only keeps Gmail's verdict consistent with it. A shared platform's
+// numbered subdomain signed only by the platform (…@123456789.mailchimpapp.com, d=mailchimpapp.com) stays unproven. The whole stamp,
+// the exact rule too, is read by arParse alone: one scanner for clauses and properties, no regex over raw text.
+// Of the 39 "not proven" Gmail unsubscribes since 2026-11-10, re-read 2026-12-28: 8 parent passes, 7 of them signed with d= the From
+// domain; 2 with no dmarc verdict; 29 gone. `ar`: the topmost Authentication-Results; `sigs`: the DKIM-Signature header values.
+function dmarcProvesForUnsub(ar, server, addr, sigs = []) {
+  const dom = (String(addr || "").toLowerCase().split("@")[1] || "").replace(/\.$/, "");
+  const st = arParse(ar); if (!dom || !st || st.id !== server) return false;
+  // Gmail's own order, one clause per method but dkim: its dkim clauses (one per signature), an arc clause, its one spf clause, its dmarc
+  // verdict, a dara clause (all 13 orders in 896 of its stamps in 900 messages read 2026-12-28 fit it). A clause a sender's text adds
+  // breaks it: one formed in the arc comment lands before spf, a second spf or dmarc is a second. The exact rule is
+  // held to it too: where the From domain publishes no DMARC record Gmail writes no dmarc clause (201 of the 896), so "a sender can add
+  // a clause but cannot remove Gmail's" (dmarcClause) does not stop a lone added one; the order and arParse do.
+  if (!/^(?:dkim )*(?:arc )?spf dmarc(?: dara)?$/.test(st.clauses.map((c) => c.method).join(" "))) return false;
+  const dm = st.clauses.find((c) => c.method === "dmarc"); if (dm.result !== "pass" || !dm.props) return false;
+  const hf = lc(dm.props["header.from"] || "").replace(/\.$/, ""); if (!hf) return false;
+  if (hf === dom) return true;   // Gmail's own pass for the From domain itself: the exact rule, read by the same parser
+  if (!(dom.endsWith("." + hf) && orgDomain(dom) === hf)) return false;
+  const lead = st.clauses.filter((c) => c.method === "dkim");
+  const tags = (sigs || []).map(dkimTags).filter(Boolean);
+  return lead.some((k) => { if (k.result !== "pass") return false; const g = dkimSigOf(k, tags); return !!g && g.d === dom && lead.filter((x) => dkimSigOf(x, tags) === g).length === 1; });
+}
+// An Authentication-Results value read once, by one set of rules (RFC 8601 2.2): the authserv-id, then clauses split on ";" outside
+// comments and quoted strings, each method=result and its properties. Null when the value cannot be read for certain: a comment or a
+// quote left open, a ")" with no comment open, a clause that is not method=result, and anything Gmail never writes in a comment or a
+// quoted string but a sender's text would need to break out of one: a comment holding a quote, a ";", a backslash or a nested "(", a
+// quoted string holding a ";", a parenthesis, a backslash or whitespace (none of them in 896 Gmail stamps). A bounce
+// address `"a); dmarc=pass header.from=bank.example; x=y (z"@evil.example` printed in Gmail's spf comment is the case: its ")"
+// would close the comment and its ";" add a clause. A clause's props are null when a property is named twice, a
+// token is not name=value, or a value holds a quote; a quoted value is taken whole.
+function arParse(stamp) {
+  const s = String(stamp || ""), raw = []; let toks = [], cur = "", depth = 0, q = false;
+  const endTok = () => { if (cur) toks.push(cur); cur = ""; };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (depth) { if (c === ")") depth = 0; else if (c === "(" || c === '"' || c === ";" || c === "\\") return null; continue; }
+    if (q) { if (c === ";" || c === "(" || c === ")" || c === "\\" || /\s/.test(c)) return null; cur += c; if (c === '"') q = false; continue; }
+    if (c === '"') { q = true; cur += c; continue; }
+    if (c === "(") { endTok(); depth = 1; continue; }
+    if (c === ")") return null;
+    if (c === ";") { endTok(); raw.push(toks); toks = []; continue; }
+    if (/\s/.test(c)) { endTok(); continue; }
+    cur += c;
+  }
+  if (depth || q) return null;
+  endTok(); raw.push(toks);
+  const head = raw.shift() || []; if (!head.length || head.length > 2 || (head[1] && !/^\d+$/.test(head[1]))) return null;
+  const clauses = [];
+  for (const t of raw) {
+    if (!t.length) continue;
+    const m = /^([a-z0-9_-]+)=([a-z0-9_-]+)$/i.exec(t[0]); if (!m) return null;
+    let props = {};
+    for (const p of t.slice(1)) {
+      const at = p.indexOf("="); if (at < 1) { props = null; break; }
+      const k = p.slice(0, at).toLowerCase(); let v = p.slice(at + 1);
+      if (v.length >= 2 && v[0] === '"' && v[v.length - 1] === '"') v = v.slice(1, -1);
+      if (v.includes('"') || Object.prototype.hasOwnProperty.call(props, k)) { props = null; break; }
+      props[k] = v;
+    }
+    clauses.push({ method: m[1].toLowerCase(), result: m[2].toLowerCase(), props });
+  }
+  return { id: head[0].toLowerCase(), clauses };
+}
+// A DKIM-Signature's tags (RFC 6376 3.2), whitespace removed; null when a tag is named twice or there is no d=.
+function dkimTags(v) {
+  const out = {};
+  for (const part of String(v || "").replace(/\s+/g, "").split(";")) {
+    const at = part.indexOf("="); if (at < 1) continue;
+    const k = part.slice(0, at).toLowerCase(); if (Object.prototype.hasOwnProperty.call(out, k)) return null;
+    out[k] = part.slice(at + 1);
+  }
+  const d = lc(out.d || "").replace(/\.$/, ""); if (!d) return null;
+  return { ...out, d, s: lc(out.s || ""), idom: lc(String(out.i || "@" + d).split("@").pop()).replace(/\.$/, "") };
+}
+// The one signature a dkim clause names. Gmail names it by header.i, header.s and the first characters of its b=; all three are
+// required. Its header.i is "@" + d (Mailchimp's d=mailchimpapp.com, i=…@123456789.mailchimpapp.com came back
+// header.i=@mailchimpapp.com), so header.i may be the signature's d= or its i= domain; header.s and the start of b= must
+// agree, a header.d too when there is one, and its i= must be its d= or under it (RFC 6376 6.1.1). Exactly one may match: a header
+// the sender wrote with the same selector and b= prefix makes two, and then the clause names none.
+function dkimSigOf(clause, tags) {
+  const p = clause.props; if (!p) return null;
+  const b = p["header.b"] || "", s = lc(p["header.s"] || ""), i = lc(String(p["header.i"] || "").split("@").pop()).replace(/\.$/, ""), d = lc(p["header.d"] || "").replace(/\.$/, "");
+  if (b.length < 6 || !s || !i || !String(p["header.i"] || "").includes("@")) return null;
+  const hits = tags.filter((g) => String(g.b || "").startsWith(b) && g.s === s && (g.idom === g.d || g.idom.endsWith("." + g.d)) && (i === g.idom || i === g.d) && (!d || d === g.d));
+  return hits.length === 1 ? hits[0] : null;
 }
 // The receiving server's OWN DMARC verdict: the clause that starts "dmarc=". Matching "dmarc=pass" anywhere took it from
 // the spf clause, which prints the envelope sender as written: `MAIL FROM:<dmarc=pass@attacker.example>` made any spoofed From
@@ -333,7 +429,7 @@ async function unsubSource(env, job) {
         covered = !dupes && (stamped ? dkimCovers([ar, arc], rawHeaderAll(raw, "dkim-signature")) : whole && (await dkimHeadersVerified(raw)));
       }
     }
-    const fromProven = !/^imap/.test(m.ingest_source || "") && dmarcProves(m.auth_results, "mx.cloudflare.net", m.from_addr);   // Cloudflare's own stamp only
+    const fromProven = !/^imap/.test(m.ingest_source || "") && dmarcProves(m.auth_results, "mx.cloudflare.net", m.from_addr);   // Cloudflare's own stamp only; it writes the From's own domain
     return { from: lc(m.from_addr), identity: lc(m.identity || ""), lu: m.list_unsubscribe || "", lup: m.list_unsubscribe_post || "", covered, dupes, spam: m.state === "spam", fromProven };
   }
   const tok = await gmailCachedToken(env, job.account);
@@ -344,7 +440,7 @@ async function unsubSource(env, job) {
   const hs = (m.payload || {}).headers || [];
   const ar = (hs.find((h) => lc(h.name) === "authentication-results")?.value || "").replace(/\s+/g, " ").trim();   // the topmost one is Gmail's own
   const dupes = hs.filter((h) => lc(h.name) === "list-unsubscribe").length > 1 || hs.filter((h) => lc(h.name) === "list-unsubscribe-post").length > 1;
-  return { fromProven: dmarcProves(ar, "mx.google.com", addrOnly(hdrVal(m, "From"))), from: addrOnly(hdrVal(m, "From")), identity: lc(job.account), lu: hdrVal(m, "List-Unsubscribe"), lup: hdrVal(m, "List-Unsubscribe-Post"), covered: !dupes && /^mx\.google\.com;/i.test(ar) && dkimCovers([ar], hs.filter((h) => lc(h.name) === "dkim-signature").map((h) => h.value)), dupes, spam: (m.labelIds || []).includes("SPAM") };
+  return { fromProven: dmarcProvesForUnsub(ar, "mx.google.com", addrOnly(hdrVal(m, "From")), hs.filter((h) => lc(h.name) === "dkim-signature").map((h) => h.value)), from: addrOnly(hdrVal(m, "From")), identity: lc(job.account), lu: hdrVal(m, "List-Unsubscribe"), lup: hdrVal(m, "List-Unsubscribe-Post"), covered: !dupes && /^mx\.google\.com;/i.test(ar) && dkimCovers([ar], hs.filter((h) => lc(h.name) === "dkim-signature").map((h) => h.value)), dupes, spam: (m.labelIds || []).includes("SPAM") };
 }
 // The ladder, each result recorded as what actually happened: an accepted one-click is "the list answered 200", an email is "sent",
 // and only a page that says so is "done": the page itself, or what it answers once its simple form ("Yes, I'm sure") is sent. `step` is written before each contact, so a run cut off mid-way never sends the email twice.
@@ -456,7 +552,7 @@ async function unsubSweep(env, job, left) {
     budget--; const q = `from:(${a}) in:inbox category:promotions -category:purchases`;
     // A refusal for one account (revoked, no permission) skips that account; a busy or failing Gmail waits for the next run.
     const pt = (left.pt || {})[acct];
-    let found; try { found = await gmailApi(tok, `messages?maxResults=20&q=${encodeURIComponent(q)}${pt ? "&pageToken=" + encodeURIComponent(pt) : ""}`); } catch (e) { if (e.status === 429 || !e.status || e.status >= 500) throw e; left.accts.shift(); continue; }
+    let found; try { found = await gmailApi(tok, `messages?maxResults=20&q=${encodeURIComponent(q)}${pt ? "&pageToken=" + encodeURIComponent(pt) : ""}`); } catch (e) { if (e.status === 429 || e.rateLimited || !e.status || e.status >= 500) throw e; left.accts.shift(); continue; }
     // Whole conversations, never a message on its own: one trashed alone inside a conversation shows in no Sherit view,
     // and a promotion swept by mistake has to be findable in Trash. A conversation goes only when every message in it is this sender's
     // promotion and every one of them is in this page of Gmail's answer (so none of them was left out as Purchases), and one is in the inbox.
@@ -597,6 +693,15 @@ async function fetchImageSafely(u, max = IMG_MAX, o = {}) {
   const generic = o.font || !/^image\/(png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)$/.test(ct);
   const declared = parseInt(up.headers.get("content-length") || "0", 10);
   if (declared > max) return { ok: false, status: 413, msg: "too large" };
+  // A mail's SVG picture (`o.svg`): read whole, at most SVG_MAX, and kept only when svgSafe passes (no script, no handler, no address
+  // but its own fragments and data: pictures). It was refused as "not an image" (no magic number): 30 pictures dead in img_queue on
+  // 2026-12-28, Walmart's, eBay's and Iterable's among them, each a real SVG to any browser. Served with its own policy,
+  // which lets the SVG draw its embedded pictures and styles and nothing else (imgResponse).
+  if (o.svg && !o.font && (ct === "image/svg+xml" || (generic && /\.svg$/i.test(u.pathname)))) {
+    if (declared > SVG_MAX) { try { await up.body?.cancel(); } catch (_) {} return { ok: false, status: 413, msg: "too large" }; }
+    const b = svgChecked(await readCapped(up, SVG_MAX)); if (!b) return { ok: false, status: b === null ? 413 : 415, msg: b === null ? "too large" : "unsafe svg" };
+    return { ok: true, ct: "image/svg+xml", len: b.byteLength, body: new Response(b).body };
+  }
   // Stream through a counting transform: nothing is buffered, the stream is aborted past `max`, and the first bytes must
   // look like an image (magic numbers) regardless of the declared type.
   // One strict classifier for both declared and untyped bodies: the MIME type from the magic number, or null. RIFF must carry WEBP
@@ -614,7 +719,15 @@ async function fetchImageSafely(u, max = IMG_MAX, o = {}) {
   if (generic) { // no usable declared type: read the first bytes, decide from the magic number, and put them back in front of the stream
     const reader = up.body.getReader(); let head0 = new Uint8Array(0);
     while (head0.byteLength < 12) { const { value, done } = await reader.read(); if (done) break; const m = new Uint8Array(head0.byteLength + value.byteLength); m.set(head0, 0); m.set(value, head0.byteLength); head0 = m; }
-    const sniffed = sniff(head0); if (!sniffed) { try { await reader.cancel(); } catch (_) {} return { ok: false, status: 415, msg: refused }; }
+    const sniffed = sniff(head0);
+    if (!sniffed && o.svg && !o.font && /^(\ufeff)?\s*<(\?xml|svg[\s>]|!doctype\s+svg)/i.test(new TextDecoder().decode(head0))) {   // an SVG sent untyped or mistyped
+      const rest = await readCapped({ body: new ReadableStream({ async pull(c) { const { value, done } = await reader.read(); if (done) c.close(); else c.enqueue(value); }, cancel() { try { reader.cancel(); } catch (_) {} } }) }, SVG_MAX - head0.byteLength);
+      if (!rest) return { ok: false, status: 413, msg: "too large" };
+      const all = new Uint8Array(head0.byteLength + rest.byteLength); all.set(head0, 0); all.set(rest, head0.byteLength);
+      const b = svgChecked(all); if (!b) return { ok: false, status: 415, msg: "unsafe svg" };
+      return { ok: true, ct: "image/svg+xml", len: b.byteLength, body: new Response(b).body };
+    }
+    if (!sniffed) { try { await reader.cancel(); } catch (_) {} return { ok: false, status: 415, msg: refused }; }
     ct = sniffed;
     body = new ReadableStream({ start(c) { c.enqueue(head0); }, async pull(c) { const { value, done } = await reader.read(); if (done) c.close(); else c.enqueue(value); }, cancel() { try { reader.cancel(); } catch (_) {} } });
   }
@@ -801,6 +914,16 @@ async function readCapped(up, max) {
   const out = new Uint8Array(n); let o = 0; for (const p of parts) { out.set(p, o); o += p.byteLength; } return out;
 }
 const hostOk = async (u) => /^https?:$/.test(u.protocol) && !badHost(u.hostname) && !(await resolvesPrivate(u.hostname));
+// A mail's SVG as it is kept: null when over the cap (readCapped's null), false when unsafe, else its bytes. Illustrator's blocks for its own
+// data and text flows (`<foreignObject requiredExtensions="&ns_ai;">`, `"&ns_flows;"`, each in a <switch> beside the SVG a browser draws
+// instead) are taken out first: svgSafe refuses any foreignObject, and a car-parts store's picture was refused for them alone.
+//  Taking a block out can only remove what is drawn; any other foreignObject is still refused.
+const SVG_AI_PRIVATE = /<foreignObject\b[^>]*\brequiredExtensions\s*=\s*["'][^"']+["'][^>]*>[\s\S]*?<\/foreignObject\s*>/gi;
+function svgChecked(b) {
+  if (!b) return null;
+  const t = new TextDecoder().decode(b), t2 = t.replace(SVG_AI_PRIVATE, "");
+  return svgSafe(t2) ? (t2 === t ? b : new TextEncoder().encode(t2)) : false;
+}
 const svgSafe = (s) => /<svg[\s>]/i.test(s) && !/<script|<foreignObject|\bon[a-z]+\s*=|javascript:|<iframe|<embed|<object|xlink:href\s*=\s*["']\s*(?!#|data:image\/)|\bhref\s*=\s*["']\s*(?!#|data:image\/)/i.test(s);
 // The size a PNG or an icon file says it is (JPEG, GIF, WebP: not read, taken as big enough).
 function picPx(b, ct) {
@@ -1041,6 +1164,7 @@ const isPngBytes = (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2]
 function imgKeptRows(db, key, buf, ct, org = null) {
   const b = new Uint8Array(buf), s = imgSize(b) || { w: 0, h: 0 }, t = now();
   const rows = [db.prepare("INSERT INTO img_seen (sha, stored_at) VALUES (?, ?) ON CONFLICT(sha) DO NOTHING").bind(key.slice(4), t)];
+  if (ct === "image/svg+xml") return rows;   // drawn by the device at any size; the img Worker resizes pixels only
   if (buf.byteLength >= IMG_WORK_MIN || s.w > PHONE_W || (buf.byteLength >= IMG_WORK_PNG && isPngBytes(b))) rows.push(db.prepare("INSERT OR IGNORE INTO img_work (key, bytes, ct, w, h, state, at, dom) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)").bind(key, buf.byteLength, ct || null, s.w || null, s.h || null, t, org && org !== "-" && org !== "+requeue" ? org : null));
   return rows;
 }
@@ -1071,7 +1195,10 @@ function imgSeen(env, sha) {
   try { ctxWaitUntil(env.DB.prepare("INSERT INTO img_seen (sha, stored_at, seen_at) VALUES (?, ?, ?) ON CONFLICT(sha) DO UPDATE SET seen_at = excluded.seen_at WHERE img_seen.seen_at IS NULL OR img_seen.seen_at < ?")
     .bind(sha, now(), now(), day).run().catch(() => {})); } catch (_) {}
 }
-const imgResponse = (body, ct, via, cc = IMG_CC_ORIGINAL) => new Response(body, { headers: { "content-type": ct, "cache-control": cc, "x-content-type-options": "nosniff", "content-security-policy": "sandbox; default-src 'none'", "x-img-source": via } });
+// An SVG's policy lets it draw the pictures and styles inside it (Walmart's carry their photos as data: PNGs) and nothing else: no script
+// (sandbox), no address.
+const IMG_CSP = "sandbox; default-src 'none'", SVG_CSP = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
+const imgResponse = (body, ct, via, cc = IMG_CC_ORIGINAL) => new Response(body, { headers: { "content-type": ct, "cache-control": cc, "x-content-type-options": "nosniff", "content-security-policy": ct === "image/svg+xml" ? SVG_CSP : IMG_CSP, "x-img-source": via } });
 // What R2 holds under a picture's key, answered: a picture as an original (it may yet be replaced by its sizes), a font for a year (it never
 // is), and a mail's kept stylesheet never: GET /api/fontcss answers those, rewritten, and no image or font load does.
 function keptResponse(obj, via) {
@@ -1309,7 +1436,7 @@ export function fontUse(html) {
   const body = dropBlocks(h, "style", (css) => { styles.push(cssFontless(cssNoComments(css))); return " "; });
   const css = styles.join("\n") + "\n" + [...body.matchAll(/[\s"']style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map((m) => htmlUnent(m[1] ?? m[2])).join(";\n");
   for (const m of css.matchAll(/(?:^|[;{\s])font-family\s*:\s*([^;}]*)/gi)) add(m[1]);
-  // `font: [style weight...] size[/line-height] family,...`: the families follow the last size, a length or a size keyword
+  // `font: [style weight ...] size[/line-height] family, ...`: the families follow the last size, a length or a size keyword
   for (const m of css.matchAll(/(?:^|[;{\s])font\s*:\s*([^;}]*)/gi)) { const f = /^(?:.*\s)?(?:[\d.]+[a-z%]*|(?:xx?-)?(?:small|large)|medium|smaller|larger)(?:\s*\/\s*[\w.%]+)?\s+(.+)$/i.exec(m[1].trim()); if (f) add(f[1]); }
   for (const m of body.matchAll(/<font\b[^<>]*?[\s"']face\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) add(htmlUnent(m[1] ?? m[2] ?? m[3]));
   const cps = new Set();
@@ -1489,7 +1616,7 @@ export async function prefetchImages(env, html, tag, o = {}) {
     let u; try { u = new URL(href); } catch (_) { r.failed++; queue.push(imgQueueDone(db, href)); return; }
     if (!/^https?:$/.test(u.protocol) || spyTrackerName(u.href) || badHost(u.hostname) || (await resolvesPrivate(u.hostname))) { r.failed++; queue.push(imgQueueDone(db, href)); return; }
     // A font is a font by its bytes and at most FONT_MAX, given up for good otherwise (a page or a 30 MB CJK font will not change).
-    const got = await fetchImageSafely(u, font ? FONT_MAX : PREFETCH_IMG_MAX, { font }); if (!got.ok) return fail(href, { big: !font && got.msg === "too large", permanent: got.status === 415 || (font && got.status === 413), note: got.msg });
+    const got = await fetchImageSafely(u, font ? FONT_MAX : PREFETCH_IMG_MAX, { font, svg: true }); if (!got.ok) return fail(href, { big: !font && got.msg === "too large", permanent: got.status === 415 || (font && got.status === 413), note: got.msg });
     const buf = await new Response(got.body).arrayBuffer().catch(() => null); if (!buf) return fail(href, font ? { permanent: true, note: "font over 2 MB or cut" } : { big: true, note: "stream over the arrival cap or cut" });
     if (r.bytes + buf.byteLength > PREFETCH_MAX_BYTES) { r.failed++; queue.push(imgQueueLater(db, href, "new", 0)); return; }   // the mail's own byte cap: the cron keeps it
     if (left.images <= 0 || buf.byteLength > left.bytes || mine.images <= 0 || buf.byteLength > mine.bytes) { r.over++; queue.push(imgQueueOver(db, href, buf.byteLength)); return; }
@@ -1553,7 +1680,7 @@ export async function drainImgQueue(env, { max = 12, budgetMs = 15_000 } = {}) {
       if (mine) { const k = kept0(org); k.stored++; k.bytes += bytes.byteLength; }
       return;
     }
-    const got = await fetchImageSafely(u, font ? FONT_MAX : IMG_MAX, { font });
+    const got = await fetchImageSafely(u, font ? FONT_MAX : IMG_MAX, { font, svg: true });
     if (!got.ok) { r.failed++; writes.push(imgQueueFailed(db, href, { permanent: got.status === 415 || got.status === 413, note: got.msg })); return; }
     const buf = await new Response(got.body).arrayBuffer().catch(() => null);
     if (!buf) { r.failed++; writes.push(imgQueueFailed(db, href, { permanent: font, note: font ? "font over 2 MB or cut" : "stream over the open cap or cut" })); return; }
@@ -1991,9 +2118,10 @@ async function prefetchGmail(env, at, account, ids) {
       const m = await gmailApi(at, `messages/${id}?format=full`);
       if ((m.labelIds || []).some((l) => l === "SPAM" || l === "TRASH" || l === "SENT")) continue;   // spam and trash never signal; our own mail needs nothing
       const html = gmailHtmlPart(m.payload); if (html) await prefetchImages(env, html, `gmail:${account}:${id}`, { deadline, left, from: addrOnly(hdrVal(m, "From")) });
-      // the sender's logo at arrival, not when the list is looked at: a list's mail whose From Gmail's own stamp proves
+      // the sender's logo at arrival, not when the list is looked at: a list's mail whose From Gmail's own stamp proves,
+      // read by the strict parser in Gmail's clause order (the exact rule, no signatures)
       const fromA = addrOnly(hdrVal(m, "From")), arTop = ((m.payload || {}).headers || []).find((h) => lc(h.name) === "authentication-results")?.value;
-      if (hdrVal(m, "List-Unsubscribe") && dmarcProves(arTop, "mx.google.com", fromA)) ctxWaitUntil(ensureLogo(env, orgDomain(String(fromA).split("@")[1])).catch(() => {}));
+      if (hdrVal(m, "List-Unsubscribe") && dmarcProvesForUnsub(arTop, "mx.google.com", fromA)) ctxWaitUntil(ensureLogo(env, orgDomain(String(fromA).split("@")[1])).catch(() => {}));
     } catch (_) {}
   }
 }
@@ -2041,7 +2169,7 @@ const TRASH_RETENTION_DAYS = 30;
 // Every time the Worker writes is this ISO form, "2026-10-09T02:13:15.613Z"; SQLite's datetime() writes "2026-10-09 09:02:51". Compared as
 // text the "T" sorts after the space, so `created_at > datetime('now','-7 days')` let in the window's whole first day and `due_at <=
 // datetime('now')` missed everything due earlier the same day: the 2026-10-16 report raised an ALERT for a message 7 days 7 hours old.
-//  A window on a column written here uses strftime('%Y-%m-%dT%H:%M:%fZ','now',...). Only events.at (and the
+//  A window on a column written here uses strftime('%Y-%m-%dT%H:%M:%fZ','now', ...). Only events.at (and the
 // created_at of threads and identities, which nothing compares) keeps SQLite's default form; test/report.mjs holds every
 // datetime('now' in this file to events.at.
 const now = () => new Date().toISOString();
@@ -2106,6 +2234,13 @@ function htmlText(html) {
 // part can be anything: Mailchimp writes every link into it as "Text (https://…?mc_cid=…)", others "[Text](URL)" or a stub ("text
 // version of this email is not supported"). Gmail's own preview of the same newsletter is built from the HTML.
 function previewOf(text, html) { const h = html ? htmlText(html).replace(/\s+/g, " ").trim() : ""; return (h || String(text || "").replace(/\s+/g, " ").trim()).slice(0, 200); }
+// A raw message's download header: its name from ?name= (the subject, ".eml" added), else its id; filename= ASCII-safe, filename*= the
+// real UTF-8 name percent-encoded (RFC 6266 / 5987), as the attachment routes do.
+function emlDisposition(name, id) {
+  let n = String(name || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 200) || String(id); if (!/\.eml$/i.test(n)) n += ".eml";
+  return `attachment; filename="${safeName(n)}"; filename*=UTF-8''${encodeURIComponent(n).replace(/['()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase())}`;
+}
+function b64uBytes(s) { const bin = atob(String(s).replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "")); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
 function safeName(n) { return (n || "file").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120); }
 async function constantTimeEqual(a, b) {
   const enc = new TextEncoder();
@@ -2219,26 +2354,60 @@ function quoteHtml(html) {
   out += s.slice(at).replace(/</g, "&lt;"); while (open.length) out += `</${open.pop()}>`;
   return out;
 }
-function brandFrame(b, { inner, parent }) {
-  const color = /^#[0-9a-fA-F]{3,8}$/.test(b.color || "") ? b.color : "#f97316";
-  const site = typeof b.site === "string" && /^https:\/\/[^\s"<>]+$/.test(b.site) ? b.site : "";
+// The letter (The same card as Brandseven's own emails since 2026-12-07: a pale page, a 560 px
+// white card, the logo alone at its top (no wordmark, no coloured rule, no footer), the letter in 16 px as written (no sign-off is
+// added: the sender signs their own), then
+// the quoted original. Before this the frame was the October admin-inbox one: a 40 px logo beside the name in the brand colour over
+// a 3 px rule, and a grey footer. The colour-scheme metas stay.
+// A brand may restyle the letter. Every key is optional, and with none of them the letter is Brandseven's above,
+// byte for byte. Colours (#rgb to #rrggbbaa): page, card, ink (the letter's text), muted (the quote's), rule (above the quote), bar
+// (beside it). border and shadow: the card's CSS border and box-shadow (a hard offset shadow shows where the client draws box-shadow,
+// Apple Mail and iOS among them, and is simply absent elsewhere); radius in px. font: the letter's font stack, set on its own cell
+// as well as the body, since Gmail drops the body's style; size, the letter's text in px. logoWidth and logoHeight in px. wordmark: the name set beside the logo in
+// a head row (wordmarkFont), with tagline under it (taglineFont). stripe: colours drawn as stacked bands across the card under the
+// head, each stripeBand px, as table cells with bgcolor so every client draws them, Outlook included. Values come from wrangler.toml
+// and are still checked here: a value that is not a colour, a size or a plain CSS phrase is left out, never written into a style.
+function brandTheme(b) {
+  const col = (v, d) => (typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v) ? v : d);
+  const css = (v) => (typeof v === "string" && /^[#0-9a-z.\s%-]{1,80}$/i.test(v) ? v : "");
+  const font = (v, d) => (typeof v === "string" && /^[a-z0-9 ,'-]{1,160}$/i.test(v) ? v : d);
+  const px = (v, d, lo, hi) => (Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.round(v))) : d);
+  const text = (v, n) => (typeof v === "string" ? oneLine(v, n) : "");
+  return { page: col(b.page, "#f5f5fe"), card: col(b.card, "#ffffff"), ink: col(b.ink, "#33365a"), muted: col(b.muted, "#6b6f94"), rule: col(b.rule, "#e8e9fe"),
+    bar: col(b.bar, "#d5d7f5"), border: css(b.border), shadow: css(b.shadow), radius: px(b.radius, 12, 0, 32), font: font(b.font, ""), size: px(b.size, 16, 12, 22),
+    logoW: px(b.logoWidth, 56, 16, 240), logoH: px(b.logoHeight, 56, 16, 160), wordmark: text(b.wordmark, 60), wordmarkFont: font(b.wordmarkFont, "Georgia,'Times New Roman',serif"),
+    tagline: text(b.tagline, 80), taglineFont: font(b.taglineFont, "'Courier New',monospace"),
+    stripe: Array.isArray(b.stripe) ? b.stripe.filter((c) => col(c, "")).slice(0, 12) : [], band: px(b.stripeBand, 4, 1, 12) };
+}
+function brandFrame(b, { inner, parent, quote: picked = null }) {
   const logo = typeof b.logo === "string" && /^https:\/\/[^\s"<>]+$/.test(b.logo) ? b.logo : "";
+  const t = brandTheme(b), ff = t.font ? `;font-family:${t.font}` : "";
   let quote = "";
-  if (parent && (String(parent.body_html || "").trim() || String(parent.body_text || "").trim())) {
+  if (parent && (picked || String(parent.body_html || "").trim() || String(parent.body_text || "").trim())) {
     const who = parent.direction === "out" ? (parent.from_name || parent.identity || "") : (parent.from_name || parent.from_addr || "");
     const d = new Date(parent.date_hdr || parent.created_at || ""); const when = isNaN(d) ? "" : `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)} UTC`;
     const lead = when ? `On ${when}${who ? ", " + who : ""} wrote:` : `${who || "They"} wrote:`;
     // the HTML part when it has words in it (a text-only mail, or one whose HTML is all pictures, falls back to the text part escaped)
     const light = parent.body_html ? quoteHtml(String(parent.body_html).slice(0, 200000)) : "";
-    const quoted = /\S/.test(light.replace(/<[^<>]*>/g, "")) ? light : textHtml(String(parent.body_text || "").slice(0, 20000));
-    quote = `<tr><td style="padding:0 32px 28px"><div style="padding-top:20px;border-top:1px solid #e5e7eb"><p style="color:#6b7280;font-size:13px;margin:0 0 10px">${esc(lead)}</p><div style="margin-left:4px;padding-left:12px;border-left:3px solid #d1d5db;color:#6b7280;font-size:14px;line-height:1.6">${quoted}</div></div></td></tr>`;
+    // the text selected when Reply was pressed, when there was some: that text alone, as Apple Mail can quote
+    const quoted = picked ? textHtml(picked) : /\S/.test(light.replace(/<[^<>]*>/g, "")) ? light : textHtml(String(parent.body_text || "").slice(0, 20000));
+    quote = `<tr><td style="padding:0 32px 32px${ff}"><div style="padding-top:16px;border-top:1px solid ${t.rule}"><p style="color:${t.muted};font-size:13px;line-height:1.5;margin:0 0 8px">${esc(lead)}</p><div style="padding-left:12px;border-left:3px solid ${t.bar};color:${t.muted};font-size:14px;line-height:1.6">${quoted}</div></div></td></tr>`;
   }
+  const img = (extra) => `<img src="${esc(logo)}" alt="${esc(b.name)}" width="${t.logoW}" height="${t.logoH}" style="display:block;width:${t.logoW}px;height:${t.logoH}px${extra}">`;
+  // the head row: the logo and the wordmark side by side (only with a wordmark; without one the logo opens the letter, as before)
+  const head = t.wordmark ? `<tr><td style="padding:24px 32px ${t.stripe.length ? 20 : 4}px"><table cellpadding="0" cellspacing="0" border="0"><tr>`
+      + (logo ? `<td style="vertical-align:middle;padding-right:14px">${img("")}</td>` : "")
+      + `<td style="vertical-align:middle;color:${t.ink}"><div style="font-family:${t.wordmarkFont};font-size:30px;font-weight:700;line-height:1;letter-spacing:-0.5px">${esc(t.wordmark)}</div>`
+      + (t.tagline ? `<div style="font-family:${t.taglineFont};font-size:13px;line-height:1.3;margin-top:5px;color:${t.muted}">${esc(t.tagline)}</div>` : "") + `</td></tr></table></td></tr>` : "";
+  const stripe = t.stripe.length ? `<tr><td style="padding:0;font-size:0;line-height:0"><table cellpadding="0" cellspacing="0" border="0" width="100%">`
+      + t.stripe.map((c) => `<tr><td height="${t.band}" bgcolor="${c}" style="height:${t.band}px;background-color:${c};font-size:0;line-height:0">&nbsp;</td></tr>`).join("") + `</table></td></tr>` : "";
+  const card = `width:100%;max-width:560px;background-color:${t.card};border-radius:${t.radius}px${t.border ? `;border:${t.border}` : ""}${t.shadow ? `;box-shadow:${t.shadow}` : ""}`;
   return `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"></head>`
-    + `<body style="margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,system-ui,Arial,sans-serif;background-color:#f9fafb"><table cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#f9fafb"><tr><td align="center" style="padding:32px 16px">`
-    + `<table cellpadding="0" cellspacing="0" border="0" width="600" style="width:100%;max-width:600px;background-color:#ffffff;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.1);overflow:hidden">`
-    + `<tr><td style="padding:20px 32px;border-bottom:3px solid ${color}"><table cellpadding="0" cellspacing="0" border="0"><tr>${logo ? `<td width="40" style="width:40px"><img src="${esc(logo)}" alt="${esc(b.name)}" width="40" height="40" style="width:40px;height:40px;display:block"></td>` : ""}<td style="padding-left:${logo ? 8 : 0}px"><span style="color:${color};font-size:18px;font-weight:700">${esc(b.name)}</span></td></tr></table></td></tr>`
-    + `<tr><td style="padding:28px 32px;color:#374151;font-size:15px;line-height:1.7">${inner}</td></tr>${quote}`
-    + `<tr><td style="padding:20px 32px;background-color:#f9fafb;border-top:1px solid #e5e7eb">${typeof b.footer === "string" && b.footer ? `<p style="color:#6b7280;font-size:13px;line-height:1.5;margin:0 0 8px">${esc(b.footer)}</p>` : ""}<p style="color:#9ca3af;font-size:12px;margin:0">&copy; ${new Date().getUTCFullYear()} ${esc(b.name)}${site ? ` &bull; <a href="${esc(site)}" style="color:#9ca3af;text-decoration:none">${esc(site.replace(/^https:\/\//, "").replace(/\/$/, ""))}</a>` : ""}</p></td></tr>`
+    + `<body style="margin:0;padding:0;background-color:${t.page};font-family:${t.font || "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif"}"><table cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:${t.page}"><tr><td align="center" style="padding:32px 16px">`
+    + `<table cellpadding="0" cellspacing="0" border="0" width="560" style="${card}">`
+    + head + stripe
+    + `<tr><td style="padding:${head || stripe ? 28 : 32}px 32px ${quote ? 8 : 32}px;color:${t.ink};font-size:${t.size}px;line-height:1.6${ff}">${logo && !head ? img(";margin:0 0 20px") : ""}${inner}</td></tr>`
+    + quote
     + `</table></td></tr></table></body></html>`;
 }
 // Onboarded-domain authority lives in wrangler.toml [vars] DOMAINS (a deploy-time config, not writable through the API).
@@ -2772,7 +2941,7 @@ async function projectInbound(env, raw, o) {
     const th = await db.prepare("SELECT thread_id, category, subject, from_name, from_addr, snippet FROM messages WHERE id = ?").bind(id).first();
     const subj = th ? th.subject ?? "" : subjectHdr, fromShown = th?.from_name ? `${th.from_name} <${th.from_addr || addrOnly(hdrFrom || envFrom)}>` : hdrFrom || envFrom;
     if (rule?.action === "block" && senderStatus !== "accepted" && th) { await db.prepare("UPDATE threads SET state = 'trash', labels = ? WHERE id = ?").bind(addLabel((await db.prepare("SELECT labels FROM threads WHERE id = ?").bind(th.thread_id).first())?.labels, "blocked"), th.thread_id).run(); await logEvent(db, "gatekeeper_blocked", id, `${rcpt} <- ${addrOnly(hdrFrom || envFrom)}`); }
-    else if (!hold && shouldNotify(await notifyPolicy(env), { category: th?.category || "personal", rule, fromAddr: addrOnly(hdrFrom || envFrom), senderStatus, account: rcpt })
+    else if (!hold && !(th && (await mutedKeys(env)).has("hub|" + th.thread_id)) && shouldNotify(await notifyPolicy(env), { category: th?.category || "personal", rule, fromAddr: addrOnly(hdrFrom || envFrom), senderStatus, account: rcpt, hub: true })
       && !(await (async () => { const q = quietMatch(await quietRules(env), addrOnly(hdrFrom || envFrom), subj); if (q) await quietHit(env, q, `hub ${addrOnly(hdrFrom || envFrom)}`); return q; })())) ctxWaitUntil((async () => sendPush(env, mailPush(await notifyPreview(env), { kind: "hub", account: "hub", label: rcpt, thread: th?.thread_id, from: fromShown, subject: subj, snippet: th?.snippet, priority: rule?.action === "priority" }), { urgency: rule?.action === "priority" ? "high" : "normal" }))());
   } catch (e) { await logEvent(db, "push_fail", id, e?.message); }
 }
@@ -3035,7 +3204,7 @@ async function ingestRaw(env, raw, o) {
 }
 
 // Bridge/backfill from a Resend Receiving account: pull every received email not already held (by Message-ID),
-// download the original.eml through Resend's signed URL and ingest it. Gmail copies for these were (or were not)
+// download the original .eml through Resend's signed URL and ingest it. Gmail copies for these were (or were not)
 // made by the legacy webhook Workers; we do not forward again.
 export async function importResend(env, account, opts = {}) {   // exported so test/ingest.mjs can execute the root cause, not just its symptom
   const key = account === "domain2" ? env.RESEND_KEY_DOMAIN2 : account === "domain3" ? env.RESEND_KEY_DOMAIN3 : null;
@@ -3144,7 +3313,7 @@ export async function purgeTrash(env) {   // exported so test/ingest.mjs can pro
       const { results: atts } = await db.prepare("SELECT r2_key FROM attachments WHERE message_id = ?").bind(mm.id).all();
       for (const a of atts) if (a.r2_key && !a.r2_key.startsWith("out/")) await env.STORE.delete(a.r2_key).catch(() => {});
       // Tombstone BEFORE the delete: the sweep cannot tell "never indexed" from "deliberately deleted" by key alone,
-      // and the object may outlive the row (a second copy, or a delete that quietly failed under.catch). Written
+      // and the object may outlive the row (a second copy, or a delete that quietly failed under .catch). Written
       // first so a crash between the two leaves a tombstone with no object - harmless - rather than an object with
       // no tombstone, which is the pair that resurrected two August messages on 2026-09-19.
       // The tombstone is written FIRST and its failure ABORTS this message's purge. Swallowing it with catch(_){} and
@@ -3196,7 +3365,7 @@ function revisitLines(items, today = new Date()) {
 // question is no longer speed or cost, it is whether the thing can be trusted as someone's only mail client.
 // Every query below is either an indexed range or a COUNT over a table of known small size; the whole block is a few dozen rows.
 // How notifications actually reach the devices. Counting only Web Push subscriptions (which the native apps replaced, and which were
-// deleted on purpose on 2026-10-03) printed "push devices: 0... NEVER <-- CHECK" every morning while the phone's
+// deleted on purpose on 2026-10-03) printed "push devices: 0 ... NEVER <-- CHECK" every morning while the phone's
 // FCM pushes and the Mac/Windows feed worked: an alarm that is always on is one nobody reads. The Android app is FCM; the Mac and
 // Windows apps poll notify_feed; browsers are Web Push. CHECK when nothing is registered, a device is erroring, or one never succeeded.
 export async function pushSummary(db) {
@@ -3390,6 +3559,16 @@ export async function dailyReport(env, pollResults) {
   try { const l = await db.prepare("SELECT (SELECT COUNT(*) FROM address_locks WHERE state != 'released') n, (SELECT COUNT(*) FROM messages WHERE lock_kept = 1) waiting").first();
     lockLine = `address locks: ${l.n}; kept out last 24h: ${recentEvents.filter((e) => e.kind === "lock_kept_out").length}; kept out, not let in: ${l.waiting}${l.waiting ? " (Held)" : ""}`; }
   catch (e) { lockLine = `address locks: unreadable (${String(e?.message || e).slice(0, 80)}) <-- CHECK`; }
+  // Broker addresses: mail kept out of an x- address on BROKER_DOMAINS came from someone other than the organization the
+  // letter went to: a broker's own help desk or parent on another domain (Let in on the lock, after a look), or someone the address reached
+  // another way, which is what the user is watching for. The line counts what the lock observed; it proves nothing by itself.
+  let brokerLine = null; const bd = brokerDomains(env);
+  if (bd.length) try {
+    const b = await db.prepare(`SELECT (SELECT COUNT(*) FROM address_locks WHERE state != 'released' AND ${brokerSql("address", bd)}) locks, (SELECT COUNT(*) FROM messages WHERE lock_kept = 1 AND ${brokerSql("identity", bd)}) kept, (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND created_at > ? AND ${brokerSql("identity", bd)}) sent`)
+      .bind(...bd, ...bd, new Date(Date.now() - 86400_000).toISOString(), ...bd).first();
+    const kept24 = recentEvents.filter((e) => e.kind === "lock_kept_out" && bd.some((d) => new RegExp(`^x-[^@\\s]*@${d.replace(/\./g, "\\.")} <- `).test(e.detail || ""))).length;
+    brokerLine = `broker addresses (${bd.join(", ")}): ${b.locks} locked; kept out, not let in: ${b.kept}${b.kept ? " (Held: from someone other than the broker written to; look before letting any in)" : ""}; kept out last 24h: ${kept24}; letters sent last 24h: ${b.sent}`; }
+  catch (e) { brokerLine = `broker addresses: unreadable (${String(e?.message || e).slice(0, 80)}) <-- CHECK`; }
   // Picture shrinking: what the container did in the last day, what waits, and its running time this month against the
   // 5-hour cap (hub/shrink/src/index.js SHRINK.monthCapS) that keeps it far under the plan's included container hours. "Left as sent" is a
   // picture that came out no smaller or that the container refused (too many pixels): served as the sender sent it, so no
@@ -3434,6 +3613,7 @@ export async function dailyReport(env, pollResults) {
     ...(uspto.length ? [``, `USPTO correspondence last 24h: ${uspto.length} <-- READ`, ...uspto.map((u) => `  - ${u.created_at} ${u.identity} <- ${u.from_addr} | ${u.subject}`)] : []),
     `held (trademark solicitations etc.) last 24h: ${held}`,
     lockLine,
+    ...(brokerLine ? [brokerLine] : []),
     shrinkLine,
     trackerLine,
     ...mentionLines,
@@ -3494,9 +3674,11 @@ const sendErr = (e) => json({ error: e.message, code: e.code, message_id: e.mess
 // What a send would do, without doing it: the From, To, Cc, Bcc and Subject the send resolved (a reply's To after Reply-To), and each
 // file's name, type and decoded size. `mail reply --dry-run`. Only the /reply/preview route sets opts.dryRun, never a
 // request body, so nothing a client sends to /api/send can turn a send into a preview or a preview into a send.
-function sendView({ via, from, name, to, cc, bcc, subject, inReplyTo, files }) {
+// `text` is the plain-text part exactly as it would go, a quoted conversation included (threadQuote), so the dry run shows what the
+// recipient reads; `has_html` says an HTML part (the letterhead) would go beside it.
+function sendView({ via, from, name, to, cc, bcc, subject, inReplyTo, files, text, html }) {
   const box = (x) => (typeof x === "string" ? x : x.name ? `${x.name} <${x.email}>` : x.email);
-  return { dry_run: true, via, from: name ? `${name} <${from}>` : from, to: to.map(box), cc: cc.map(box), bcc: bcc.map(box), subject, in_reply_to: inReplyTo || null, attachments: files };
+  return { dry_run: true, via, from: name ? `${name} <${from}>` : from, to: to.map(box), cc: cc.map(box), bcc: bcc.map(box), subject, in_reply_to: inReplyTo || null, attachments: files, text: text ?? "", has_html: !!html };
 }
 // An invitation's answer: `calendar: { method: "REPLY", ics }` sends the text and an iTIP REPLY (RFC 6047 iMIP) as
 // multipart/alternative, text/plain then text/calendar; method=REPLY, the shape Outlook and Google Calendar send theirs in and read.
@@ -3540,7 +3722,7 @@ async function sendMail(env, body, opts = {}) {
   if (imapAcct && opts.dryRun) {
     const parent = await replyParent(db, body, imapAcct.email);
     const files = (body.attachments || []).map((a) => { let bytes = 0; try { bytes = atob(String(a?.content || "").replace(/\s+/g, "")).length; } catch (_) { throw new Error(`attachment ${a?.filename}: content must be base64`); } return { filename: a?.filename, type: a?.type || "application/octet-stream", bytes }; });
-    return sendView({ via: "smtp", from: imapAcct.email, name: (fromName ?? body.from_name) || imapAcct.label || "", to: toAddrObjs(body.to), cc: toAddrObjs(body.cc), bcc: toAddrObjs(body.bcc), subject: String(body.subject || ""), inReplyTo: parent?.message_id, files });
+    return sendView({ via: "smtp", from: imapAcct.email, name: (fromName ?? body.from_name) || imapAcct.label || "", to: toAddrObjs(body.to), cc: toAddrObjs(body.cc), bcc: toAddrObjs(body.bcc), subject: String(body.subject || ""), inReplyTo: parent?.message_id, files, text: bodyText(body), html: body.html });
   }
   if (imapAcct) return sendViaImapAccount(env, { ...body, from_name: fromName ?? body.from_name }, imapAcct);
   const to = toAddrObjs(body.to), cc = toAddrObjs(body.cc), bcc = toAddrObjs(body.bcc);
@@ -3595,12 +3777,13 @@ async function sendMail(env, body, opts = {}) {
     htmlBody = `<div style="font:14px -apple-system,BlinkMacSystemFont,sans-serif;white-space:pre-wrap">${escd}</div>` + inlineImgs.map((i) => `<div style="margin-top:12px"><img src="cid:${i.cid}" alt="${i.name.replace(/"/g, "")}" style="max-width:100%"></div>`).join("");
   }
   // The letterhead: a From on a branded domain wraps the HTML part; `plain` in the body skips it.
-  const brand = body.plain ? null : brandsCfg(env)[fromDomain];
-  if (brand) htmlBody = brandFrame(brand, { inner: htmlBody || linkTextHtml(text), parent });
+  // A brand with "default": "off" frames only a send that asks for it, letterhead: true; plain still wins.
+  const brand0 = body.plain ? null : brandsCfg(env)[fromDomain], brand = brand0 && (brand0.default !== "off" || body.letterhead === true) ? brand0 : null;
+  if (brand) htmlBody = brandFrame(brand, { inner: htmlBody || linkTextHtml(text), parent, quote: typeof body.quote === "string" && body.quote.trim() ? body.quote.slice(0, 20000) : null });
   const approxSize = attBytes + (text?.length || 0) + (htmlBody?.length || 0);
   if (approxSize > OUT_MAX_BYTES) throw new Error("message exceeds the 5 MiB limit");
   if (opts.dryRun) return sendView({ via: "hub", from, name: ident?.display_name, to, cc, bcc, subject, inReplyTo: headers["In-Reply-To"],
-    files: attachments.map((a) => ({ filename: a.filename, type: a.type, bytes: a.content.length, ...(a.disposition === "inline" ? { inline: true } : {}) })) });
+    files: attachments.map((a) => ({ filename: a.filename, type: a.type, bytes: a.content.length, ...(a.disposition === "inline" ? { inline: true } : {}) })), text, html: htmlBody });
 
   const msg = {
     from: ident?.display_name ? { email: from, name: ident.display_name } : from,
@@ -3754,13 +3937,84 @@ async function forwardMessage(env, id, body) {
   for (const a of atts) {
     if (!a.r2_key || a.r2_key.startsWith("out/")) continue;
     if (body.as_typed && a.disposition === "inline") continue;   // an edited forward carries the original's files, not the pictures of its body
+    // `no_attachments` (`mail forward --no-attachments`): the original's files stay behind. The pictures its HTML shows still go when that
+    // HTML is the forward's body, or it would show broken images; without that body an inline part is only a file, and stays too.
+    if (body.no_attachments && (a.disposition !== "inline" || !p.body_html)) continue;
     const obj = await env.STORE.get(a.r2_key); if (!obj) continue;
     const buf = new Uint8Array(await obj.arrayBuffer());
     let s = ""; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
     attachments.push({ filename: a.filename, type: a.content_type || "application/octet-stream", content: btoa(s), disposition: a.disposition === "inline" ? "inline" : "attachment", contentId: a.content_id || undefined });
   }
   const subject = String(body.subject || "").trim() ? String(body.subject) : /^\s*fwd?\s*:/i.test(p.subject || "") ? p.subject : `Fwd: ${p.subject || ""}`;
-  return sendMail(env, { from, from_name: body.from_name, to: body.to, cc: body.cc, bcc: body.bcc, subject, text, html, attachments: [...attachments, ...(body.attachments || [])], plain: body.plain, idempotency_key: body.idempotency_key });
+  return sendMail(env, { from, from_name: body.from_name, to: body.to, cc: body.cc, bcc: body.bcc, subject, text, html, attachments: [...attachments, ...(body.attachments || [])], plain: body.plain, letterhead: body.letterhead, idempotency_key: body.idempotency_key });
+}
+// Where a message's quoted history starts in its text, or -1: a copy of quoteSplitText in hub/src/client/app.js (the client's fold of
+// quoted history behind "•••"), with FWD_SUBJECT beside it. KEEP THE TWO IN STEP: a change to the client's rule is
+// made here too. The text is cut at the first quote marker with the sender's own words above it ("On … wrote:" over nothing but "> "
+// lines, a "> " block to the end, "-----Original Message-----", an Outlook From / Sent / To / Subject block with its "_____" line).
+// Never cut: a forward (FWD_SUBJECT; the quoted mail IS the message), a message with nothing of its own above the marker, and a quote
+// with text after it, which is an inline answer.
+const FWD_SUBJECT = /^\s*fwd?\s*:/i;
+function quoteSplitText(text) {
+  const lines = String(text || "").split("\n"), L = (j) => (lines[j] ?? "").trim();
+  // Whether every non-empty line from j on is quoted, and one is: read off two tables built from the end, because a loop from each
+  // ">" line to the end of the mail was quadratic in its lines (F1: a body of 100,000 "> " lines).
+  const nonQ = new Uint8Array(lines.length + 2), anyQ = new Uint8Array(lines.length + 2);
+  for (let j = lines.length - 1; j >= 0; j--) { const l = L(j); nonQ[j] = nonQ[j + 1] || (l && !l.startsWith(">") ? 1 : 0); anyQ[j] = anyQ[j + 1] || (l.startsWith(">") ? 1 : 0); }
+  const onlyQuoted = (j) => j < lines.length && !nonQ[j] && !!anyQ[j];
+  const attrAt = (i) => /^On\s.{4,300}wrote:$/i.test(L(i)) ? 1 : /^On\s/i.test(L(i)) && /^On\s.{4,300}wrote:$/i.test(L(i) + " " + L(i + 1)) ? 2 : 0;
+  let own = false, off = 0, skip = 0;   // an "On … wrote:" line is not the sender's own text, folded or not
+  for (let i = 0; i < lines.length; off += lines[i].length + 1, i++) {
+    const l = L(i), attr = attrAt(i);
+    if (own) {
+      if (/^-{2,}\s*Original Message\s*-{2,}$/i.test(l)) return off;
+      if (/^From:\s*\S/i.test(l)) {
+        const next = lines.slice(i + 1, i + 6).map((x) => x.trim());
+        if (next.some((x) => /^(Sent|Date):\s/i.test(x)) && next.some((x) => /^(To|Subject):\s/i.test(x))) {
+          let j = i - 1; while (j >= 0 && !L(j)) j--;   // Outlook's "_____" divider above the block goes with it
+          if (j >= 0 && /^_{8,}$/.test(L(j))) { let o = 0; for (let k = 0; k < j; k++) o += lines[k].length + 1; return o; }
+          return off;
+        }
+      }
+      if (attr && onlyQuoted(i + attr)) return off;
+      if (l.startsWith(">") && onlyQuoted(i)) return off;
+    }
+    if (attr) skip = attr;
+    if (skip) { skip--; continue; }
+    if (l && !l.startsWith(">")) own = true;
+  }
+  return -1;
+}
+// The conversation under a plain reply, Outlook style (`mail reply --plain` asks for it with quote_thread): the message answered, then
+// each one before it, newest first, each under a line of underscores and its From / Sent / To / Cc / Subject, then its text (its HTML
+// read as text when it has no text part, as a forward reads it). Mail after the one answered is not quoted, and no file goes: the
+// reply carries only what it attaches itself. The order is the conversation's own (created_at, as GET /api/threads/<id> lists it); a
+// message stored more than once (a copy for each address it reached) is quoted once. Sent is written as the letterhead's quote line
+// writes a time. No Cc line when there was none, as Outlook writes it. The app never asks for this: it builds its own quote into the text.
+// Each message but the oldest quoted is quoted as its own words, cut where quoteSplitText says its quoted history starts: that history is
+// the messages below it, already there as blocks of their own, so it was quoted two and three times over (a reply quoting our reply
+// quoting theirs). The oldest keeps its whole text, since what it quotes may be mail the hub never saw.
+async function threadQuote(db, parent, typed) {
+  const { results } = await db.prepare("SELECT id, from_addr, from_name, to_addrs, cc_addrs, subject, message_id, body_text, body_html, date_hdr, created_at FROM messages WHERE thread_id = ? ORDER BY created_at ASC").bind(parent.thread_id).all();
+  const at = (results || []).findIndex((r) => r.id === parent.id);
+  const box = (name, addr) => { const a = oneLine(addr, 300), n = oneLine(name, 200); return n && a ? `${n} <${a}>` : a || n; };
+  const list = (j) => { let v = []; try { v = JSON.parse(j || "[]"); } catch (_) {} return (Array.isArray(v) ? v : []).map((x) => (typeof x === "string" ? oneLine(x, 300) : box(x?.name, x?.address))).filter(Boolean).join("; "); };
+  const seen = new Set(), quoted = [], blocks = [];
+  for (const m of at < 0 ? [parent] : results.slice(0, at + 1).reverse()) {
+    if (m.message_id) { if (seen.has(m.message_id)) continue; seen.add(m.message_id); }
+    quoted.push(m);
+  }
+  for (const [i, m] of quoted.entries()) {
+    const d = new Date(m.date_hdr || m.created_at || ""), when = isNaN(d) ? oneLine(m.date_hdr || m.created_at, 100) : `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)} UTC`;
+    let words = String(m.body_text || htmlTextLinked(m.body_html) || "").replace(/\r\n?/g, "\n");
+    const c = i < quoted.length - 1 && !FWD_SUBJECT.test(m.subject || "") ? quoteSplitText(words) : -1;   // the client's fold: fold = !FWD_SUBJECT.test(subject)
+    if (c >= 0) words = words.slice(0, c);
+    words = words.trim();
+    const cc = list(m.cc_addrs);
+    blocks.push(["_".repeat(32), `From: ${box(m.from_name, m.from_addr)}`, `Sent: ${when}`, `To: ${list(m.to_addrs)}`, ...(cc ? [`Cc: ${cc}`] : []), `Subject: ${oneLine(m.subject, 998)}`, "", words].join("\n"));
+  }
+  const own = String(typed ?? "").replace(/\s+$/, "");
+  return (own ? own + "\n\n" : "") + blocks.join("\n\n");
 }
 // A reply to a message you sent goes to the people it went to. It used to go to parent.from_addr, which for your own message is you:
 // a follow-up in a conversation holding only your mail was delivered to yourself.
@@ -3787,7 +4041,209 @@ function replyDefaults(parent, own, mode) {
 // through its own awaits; outside any handler (tests calling functions directly) the work simply runs.
 const ctxStore = new AsyncLocalStorage();
 const ctxWaitUntil = (p) => { const q = p.catch(() => {}); const ctx = ctxStore.getStore(); if (ctx) { try { ctx.waitUntil(q); } catch (_) {} } };
-async function api(request, env, url) {
+
+// ---------- The broker token ----------
+// BROKER_TOKEN is a third bearer token with a fence, for the data-broker letter tool on my PC: each broker is written from an
+// address of its own, x-<broker>@ on BROKER_DOMAINS, so the address lock keeps everyone but that broker out, and mail
+// that gets past nobody but the broker is the proof it sold or leaked the address. The token does four things and nothing else: says
+// which domains it serves; sends one plain-text letter from such an address to one outside address; lists the mail that arrived at such
+// addresses, kept-out mail included and flagged (a broker that answers from a help desk or a parent company, with no In-Reply-To, is kept
+// out, and the user lets that domain in on the lock); and hands over one such message's stored bytes, Cloudflare's own
+// Authentication-Results on top. CLI_TOKEN opens the whole mailbox; this one sits on a PC beside a tool that reads mail from strangers.
+const brokerDomains = (env) => { const locks = lockDomains(env); return String(env.BROKER_DOMAINS || "").split(",").map((d) => d.trim().toLowerCase()).filter((d) => d && locks.has(d)); };
+// A broker address: the lock shape with an "x-" start (the broker tool's x-*@, so not the "x_" the lock shape also takes), on a broker domain
+// that is also a lock domain (a lock exists only there). null for anything else.
+function brokerAddr(env, addr) {
+  const a = lc(addr), at = a.lastIndexOf("@"); if (at < 1) return null;
+  return a.startsWith("x-") && LOCK_PATTERN.test(a.slice(0, at)) && brokerDomains(env).includes(a.slice(at + 1)) ? a : null;
+}
+// The SQL side of brokerAddr: a cheap prefilter on the domain and the "x-" start; brokerAddr rechecks every row it returns. Identities are
+// stored lowercased (handleInbound's rcpt, sendMail's from); lower() keeps the prefilter a superset if one ever is not.
+const brokerSql = (col, domains) => `(lower(substr(${col}, 1, 2)) = 'x-' AND lower(substr(${col}, instr(${col}, '@') + 1)) IN (${qmarks(domains)}))`;
+// Binding errors that Cloudflare's own pages describe as a refusal of the send: nothing left, so the idempotency key may be used again.
+// E_RECIPIENT_SUPPRESSED "rejects the send() call" (suppressions page); at the daily limit "further sends ... are rejected" (limits page);
+// rate and burst limits "return throttling errors" (limits page); E_EMAIL_SENDING_NOT_READY says "Retry the send later". Every other throw
+// after the hand-over may have sent the mail, and sendMail keeps its key held; no documentation page says the rest are
+// refusals.
+const BROKER_NOT_SENT = new Set(["E_RECIPIENT_SUPPRESSED", "E_RATE_LIMIT_EXCEEDED", "E_DAILY_LIMIT_EXCEEDED", "E_EMAIL_SENDING_NOT_READY"]);
+// May the token write from `from` to `to`? Its letter must go from a locked address that belongs to that recipient, and the token must
+// never change a lock: no new allow (sending to a second organization from a claimed address adds one in lockNoteSent), no claim moved.
+// So: a fresh address (no lock, no mail in), which is ARMED HERE, before the send, claimed for `to` by a conditional insert, so two first
+// sends in flight from one address cannot both pass and leave the second recipient allowed; or an active lock
+// already claimed by, or letting in, `to`'s lock key (a follow-up). Anything else is the user's to decide in the app.
+async function brokerLockRefusal(db, from, to) {
+  const dom = lc(to).split("@")[1], key = lockKey(lc(to), lockRoot(dom));
+  let l = await db.prepare("SELECT state, claim FROM address_locks WHERE address = ?").bind(from).first();
+  if (!l) {
+    if (await db.prepare("SELECT 1 x FROM messages WHERE identity = ? AND direction = 'in' LIMIT 1").bind(from).first()) return `${from} already has mail and no lock, so a letter from it would not be locked`;
+    const at = now(), r = await db.prepare("INSERT OR IGNORE INTO address_locks (address, state, claim, source, created_at, claimed_at) VALUES (?, 'active', ?, 'pattern', ?, ?)").bind(from, key, at, at).run();
+    if (r.meta?.changes) { await logEvent(db, "lock_armed", null, `${from} (broker token, claimed for ${key})`); return null; }
+    l = await db.prepare("SELECT state, claim FROM address_locks WHERE address = ?").bind(from).first();   // someone armed it first: judge theirs
+    if (!l) return `${from} could not be locked`;
+  }
+  if (l.state !== "active") return `the lock on ${from} is ${l.state}`;
+  if (l.claim === key || (await lockAllowed(db, from, key))) return null;
+  return `${from} belongs to ${l.claim || "nobody yet (its first mail was unauthenticated)"}, not ${key}; let ${key} in on its lock in the app first`;
+}
+async function brokerApi(request, env, url) {
+  const db = env.DB, path = url.pathname, method = request.method, domains = brokerDomains(env);
+  if (!domains.length) return json({ error: "the broker token has no domains (BROKER_DOMAINS, each also in DOMAINS)" }, 403);
+  if (method === "GET" && path === "/api/broker/whoami") return json({ domains });
+  if (method === "POST" && path === "/api/send") {
+    const b = await request.json().catch(() => null);
+    if (!b || typeof b !== "object" || Array.isArray(b)) return json({ error: "the body must be a JSON object" }, 400);
+    const from = brokerAddr(env, b.from);
+    if (!from) return json({ error: `from must be an x- address on ${domains.join(", ")}`, code: "from_refused" }, 403);
+    const to = typeof b.to === "string" ? b.to.trim() : "";
+    if (!/^[^@\s<>",;:()\\[\]]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(to) || to.length > 254) return json({ error: "to must be one plain address", code: "bad_request" }, 400);
+    // Never into my own domains: mail from x-…@ landing in their own inbox would come from a domain they own.
+    if ((await ownDomains(db, env)).has(lc(to).split("@")[1])) return json({ error: "the broker token does not send to your own domains", code: "to_refused" }, 403);
+    if (typeof b.subject !== "string" || b.subject.length > 998 || typeof b.text !== "string" || !b.text.trim() || b.text.length > 200000) return json({ error: "subject (at most 998 characters) and text (at most 200,000) are required", code: "bad_request" }, 400);
+    if (/[\r\n\0]/.test(b.subject)) return json({ error: "subject contains a line break", code: "bad_header" }, 400);
+    // A sending identity is never locked (lockNoteSent skips it), and the letter's whole point is the lock.
+    if (await db.prepare("SELECT 1 x FROM identities WHERE email = ?").bind(from).first()) return json({ error: `${from} is a sending identity, which is never locked`, code: "from_refused" }, 409);
+    // A key is required: it is what makes a retried letter go once. Its own namespace, so never an app send's (uuid4).
+    if (typeof b.idempotency_key !== "string" || !/^[A-Za-z0-9_-]{8,78}$/.test(b.idempotency_key)) return json({ error: "idempotency_key is required: 8 to 78 letters, digits, - or _, the same for every try of one letter", code: "bad_request" }, 400);
+    const key = `b-${b.idempotency_key}`;
+    { // A retried letter that already went is answered with it before the lock and the cap are looked at; a key that went with another letter is refused.
+      const prev = await db.prepare("SELECT state, message_id FROM send_claims WHERE key = ?").bind(key).first();
+      const m = prev?.state === "sent" && prev.message_id ? await db.prepare("SELECT id, thread_id, message_id, identity, subject, to_addrs, body_text FROM messages WHERE id = ?").bind(prev.message_id).first() : null;
+      if (m) {
+        let mto = ""; try { mto = lc(JSON.parse(m.to_addrs || "[]")[0]?.address); } catch (_) {}
+        if (m.identity !== from || mto !== lc(to) || (m.subject || "") !== b.subject || (m.body_text || "") !== b.text) return json({ error: "this idempotency_key already went with another letter", code: "key_reused" }, 409);
+        return json({ id: m.id, thread_id: m.thread_id, message_id: m.message_id, dedup: true });
+      }
+    }
+    // The cap: a stolen token sends spam under the account's one sending reputation, and E_ACCOUNT_SUSPENDED stops every domain's mail.
+    // A slot is RESERVED (a send_claims row) before the count is read, so requests in flight together cannot all see room (a count of
+    // stored mail could, and missed a send whose record failed after it went). Under contention it refuses early, never late.
+    const cap = Math.max(0, parseInt(env.BROKER_SEND_CAP || "100", 10) || 0), slot = `bres-${uuid()}`;
+    await db.prepare("INSERT INTO send_claims (key, state, at) VALUES (?, 'sending', ?)").bind(slot, now()).run();
+    const used = (await db.prepare("SELECT COUNT(*) n FROM send_claims WHERE at > ? AND key LIKE 'bres-%' AND state != 'failed'").bind(new Date(Date.now() - 86400_000).toISOString()).first())?.n || 0;
+    const freeSlot = () => db.prepare("UPDATE send_claims SET state = 'failed', at = ? WHERE key = ?").bind(now(), slot).run().catch(() => {});
+    if (used > cap) { await freeSlot(); await logEvent(db, "broker_send_capped", null, `${from} -> ${to}: ${used - 1} in 24h, cap ${cap}`); return json({ error: `the broker token's limit of ${cap} letters a day is reached; try again tomorrow`, code: "sending_limit" }, 429); }
+    // After the cap, so a refused request never arms a lock; the lock is armed (when fresh) before the send.
+    const refusal = await brokerLockRefusal(db, from, to);
+    if (refusal) { await freeSlot(); await logEvent(db, "broker_send_refused", null, `${from} -> ${to}: ${refusal}`); return json({ error: refusal, code: "lock_refused" }, 409); }
+    try {
+      const r = await sendMail(env, { from, to: [to], subject: b.subject, text: b.text, plain: true, idempotency_key: key });
+      if (r.dedup) await freeSlot();   // answered with a letter that went before: this request sent nothing
+      else await db.prepare("UPDATE send_claims SET state = 'sent', message_id = ?, platform_id = ?, at = ? WHERE key = ?").bind(r.id, r.message_id || null, now(), slot).run().catch(() => {});
+      await logEvent(db, "broker_send", r.id, `${from} -> ${to} ${r.message_id || ""}`);
+      // The letter went; its lock should now exist, claimed for this recipient. If lockNoteSent failed, say so (the next send re-arms it).
+      const lk = r.dedup ? null : await db.prepare("SELECT state FROM address_locks WHERE address = ?").bind(from).first();
+      const unlocked = !r.dedup && lk?.state !== "active" ? `${from} is not locked yet (the lock could not be written)` : null;
+      const warning = [r.warning, unlocked].filter(Boolean).join("; ");
+      return json({ id: r.id, thread_id: r.thread_id, message_id: r.message_id, ...(r.dedup ? { dedup: true } : {}), ...(warning ? { warning } : {}) });
+    } catch (e) {
+      const code = String(e?.code || "");
+      if (code === "bad_header" || code === "ambiguous_send") await freeSlot();   // refused by sendMail before the hand-over: nothing went
+      if (BROKER_NOT_SENT.has(code)) { await freeSlot(); await db.prepare("UPDATE send_claims SET state = 'failed', at = ? WHERE key = ? AND state = 'sending'").bind(now(), key).run().catch(() => {}); }
+      await logEvent(db, "broker_send_fail", null, `${from} -> ${to}: ${code || "error"} ${String(e?.message || e).slice(0, 160)}`);
+      if (code === "E_RECIPIENT_SUPPRESSED") return json({ error: `Email Service refuses this letter: ${to} (or, rarely, ${from}) is on its suppression list, usually after a hard bounce`, code: "recipient_refused" }, 422);
+      if (code === "E_RATE_LIMIT_EXCEEDED" || code === "E_DAILY_LIMIT_EXCEEDED") return json({ error: `Email Service's sending limit was reached (${code}); nothing was sent`, code: "sending_limit" }, 429);
+      if (code === "ambiguous_send") return json({ error: e.message, code }, 409);
+      return json({ error: String(e?.message || e).slice(0, 300), code: code || "send_failed" }, BROKER_NOT_SENT.has(code) || code === "bad_header" ? 400 : 502);
+    }
+  }
+  // The mail that arrived at broker addresses since a given time (`since`), oldest first, 100 at a time; `after` is the last row's place.
+  if (method === "GET" && path === "/api/broker/messages") {
+    const sv = url.searchParams.get("since"), since = sv == null || sv.trim() === "" ? NaN : Number(sv);   // required: Number(null) is 0
+    if (!Number.isFinite(since) || since < 0 || since > 1e11) return json({ error: "since must be a time in seconds since 1970" }, 400);
+    const after = url.searchParams.get("after"); let aAt = "", aId = "";
+    if (after != null) { const mm = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\|([A-Za-z0-9-]{1,64})$/.exec(after); if (!mm) return json({ error: "after is not a place this list gave" }, 400); [, aAt, aId] = mm; }
+    const { results } = await db.prepare(`SELECT id, identity, from_addr, subject, message_id, created_at, lock_kept FROM messages WHERE direction = 'in' AND created_at >= ? AND (? = '' OR created_at > ? OR (created_at = ? AND id > ?)) AND ${brokerSql("identity", domains)} ORDER BY created_at, id LIMIT 101`)
+      .bind(new Date(Math.ceil(since * 1000)).toISOString(), aAt, aAt, aAt, aId, ...domains).all();   // up to the next millisecond, which created_at keeps: never earlier than `since`
+    const page = results.slice(0, 100), last = page[page.length - 1];
+    return json({ messages: page.filter((r) => brokerAddr(env, r.identity)).map((r) => ({ id: r.id, to: r.identity, from: r.from_addr || "", subject: r.subject ?? null, message_id: r.message_id ?? null, received: Date.parse(r.created_at) / 1000, kept_out: r.lock_kept === 1 })),
+      next: results.length > 100 ? `${last.created_at}|${last.id}` : null });
+  }
+  // One such message as it was stored at arrival.
+  if (method === "GET" && path === "/api/broker/raw") {
+    const id = url.searchParams.get("id") || "";
+    const m = /^[A-Za-z0-9-]{1,64}$/.test(id) ? await db.prepare("SELECT direction, identity, raw_key FROM messages WHERE id = ?").bind(id).first() : null;
+    if (!m || m.direction !== "in" || !brokerAddr(env, m.identity) || !m.raw_key) return json({ error: "not found" }, 404);
+    const obj = await env.STORE.get(m.raw_key);
+    if (!obj) return json({ error: "the stored copy is missing" }, 404);
+    return new Response(obj.body, { headers: { "content-type": "message/rfc822", "cache-control": "no-store, private", "x-content-type-options": "nosniff" } });
+  }
+  return json({ error: "the broker token cannot do that" }, 403);
+}
+
+// ---------- The agent token (Brandseven's work PC agent) ----------
+// AGENT_TOKEN is a second bearer token with a fence: it reads and drafts replies for the conversations of AGENT_DOMAINS only
+// (domain7.example), and does nothing else. CLI_TOKEN unlocks the whole API (send, forward, purge, Gmail tokens for every
+// account), and a token that reads mail from strangers must not hold that. A conversation is the agent's when some message of it
+// belongs to one of the domains and none belongs to any other address (a thread the user copied their own mail into stays theirs).
+// Anything not listed in agentApi is refused, and a fenced-off conversation answers 404, as one that does not exist would.
+const agentDomains = (env) => String(env.AGENT_DOMAINS || "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
+const agentDomainOf = (col) => `lower(substr(${col}, instr(${col}, '@') + 1))`;
+function agentScopeSql(threadCol, domains) {
+  const inList = qmarks(domains);
+  return `(EXISTS (SELECT 1 FROM messages ma WHERE ma.thread_id = ${threadCol} AND ${agentDomainOf("ma.identity")} IN (${inList}))` +
+    ` AND NOT EXISTS (SELECT 1 FROM messages mb WHERE mb.thread_id = ${threadCol} AND COALESCE(mb.identity, '') != '' AND ${agentDomainOf("mb.identity")} NOT IN (${inList})))`;
+}
+const agentScopeBinds = (domains) => [...domains, ...domains];
+async function agentThreadInScope(db, threadId, domains) {
+  if (!threadId) return false;
+  return !!(await db.prepare(`SELECT 1 AS ok FROM threads t WHERE t.id = ? AND ${agentScopeSql("t.id", domains)}`).bind(threadId, ...agentScopeBinds(domains)).first());
+}
+// An agent draft: written by this token (device "agent") from one of the domains. The user's own drafts are never its.
+const agentOwnsDraft = (d, domains) => !!d && d.device === "agent" && domains.includes(lc(d.from_addr || "").split("@")[1] || "");
+async function agentApi(request, env, url) {
+  const db = env.DB, path = url.pathname, method = request.method, domains = agentDomains(env);
+  const refuse = () => json({ error: "the agent token cannot do that" }, 403);
+  const notFound = () => json({ error: "not found" }, 404);
+  if (!domains.length) return json({ error: "the agent token has no domains (AGENT_DOMAINS)" }, 403);
+  let x;
+  // The conversation list, fenced (api's thread list takes the fence as a filter). No delta feed: it lists every thread's changes.
+  if (method === "GET" && path === "/api/threads") {
+    if (url.searchParams.has("since_seq")) return refuse();
+    const r = await api(request, env, url, { domains }); const b = await r.json();
+    return json(r.ok ? { threads: b.threads || [] } : b, r.status);
+  }
+  // A conversation, read without marking it read: the user's unread state stays theirs
+  if (method === "GET" && (x = path.match(/^\/api\/threads\/([0-9a-f-]{36})$/))) {
+    if (!(await agentThreadInScope(db, x[1], domains))) return notFound();
+    const u = new URL(url); u.searchParams.set("keep_unread", "1");
+    return api(new Request(u, { method: "GET", headers: request.headers }), env, u);
+  }
+  if (method === "GET" && (x = path.match(/^\/api\/messages\/([0-9a-f-]{36})$/))) {
+    const r = await db.prepare("SELECT thread_id FROM messages WHERE id = ?").bind(x[1]).first();
+    if (!r || !(await agentThreadInScope(db, r.thread_id, domains))) return notFound();
+    return api(request, env, url);
+  }
+  // A customer's attachment (a screenshot of their app, a bill)
+  if (method === "GET" && (x = path.match(/^\/api\/att\/([0-9a-f-]{36})$/))) {
+    const r = await db.prepare("SELECT m.thread_id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE a.id = ?").bind(x[1]).first();
+    if (!r || !(await agentThreadInScope(db, r.thread_id, domains))) return notFound();
+    return api(request, env, url);
+  }
+  // Its own drafts only
+  if (method === "GET" && path === "/api/drafts") {
+    const { results } = await db.prepare("SELECT * FROM drafts WHERE deleted = 0 AND device = 'agent' ORDER BY updated_at DESC LIMIT 200").all();
+    const drafts = []; for (const r of results) if (agentOwnsDraft(r, domains)) drafts.push(await draftOut(env, r));
+    return json({ drafts });
+  }
+  if ((x = path.match(/^\/api\/drafts\/([0-9a-f-]{36})$/)) && (method === "PUT" || method === "DELETE")) {
+    const cur = await db.prepare("SELECT * FROM drafts WHERE id = ?").bind(x[1]).first();
+    if (cur && !agentOwnsDraft(cur, domains)) return refuse();
+    if (method === "DELETE") return api(request, env, url);
+    // A reply draft from a fenced domain to a fenced conversation, with no files: the user opens it in Drafts and sends it themselves
+    const b = await request.json().catch(() => null);
+    if (!b || b.kind !== "reply" || b.device !== "agent" || !b.content || typeof b.content !== "object") return json({ error: "the agent writes reply drafts only (kind reply, device agent, content)" }, 400);
+    const from = lc(b.from || ""), key = String(b.thread_key || ""), tm = key.match(/^hub\|([0-9a-f-]{36})$/);
+    if (!domains.includes(from.split("@")[1] || "") || !tm || !(await agentThreadInScope(db, tm[1], domains))) return refuse();
+    if (b.content.kind !== "reply" || b.content.key !== key || lc(b.content.from || "") !== from) return json({ error: "the draft's content must be the same reply: kind, key and from" }, 400);
+    if ((Array.isArray(b.file_ids) && b.file_ids.length) || (Array.isArray(b.content.files) && b.content.files.length) || Number(b.n_files || 0) > 0) return refuse();
+    const r = await api(new Request(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }), env, url);
+    if (r.ok && !cur) await logEvent(db, "agent_draft", null, `${key} from ${from}`);
+    return r;
+  }
+  return refuse();
+}
+
+async function api(request, env, url, scope = null) {
   const db = env.DB;
   const path = url.pathname;
   const m = (re) => path.match(re);
@@ -3802,7 +4258,7 @@ async function api(request, env, url) {
     const part = async (fn) => { try { return await fn(); } catch (e) { return { __error: String(e?.message || e) }; } };
     const [me, gmail, prefs, push, rules, schedule, senders] = await Promise.all([
       part(async () => { const { results } = await db.prepare("SELECT email, display_name, domain FROM identities WHERE is_active = 1 ORDER BY email").all();
-        return { identities: results, forward_to: env.FORWARD_TO, imap_accounts: await imapPublicAll(env), img_key: await imgSessionKey(request, env), brands: Object.keys(brandsCfg(env)) }; }),
+        return { identities: results, forward_to: env.FORWARD_TO, imap_accounts: await imapPublicAll(env), img_key: await imgSessionKey(request, env), brands: Object.keys(brandsCfg(env)), brands_off: Object.entries(brandsCfg(env)).filter(([, b]) => b.default === "off").map(([d]) => d), domains: [...lockDomains(env)].sort() }; }),
       part(async () => { const { results } = await db.prepare("SELECT email, status, scope, history_id, poll_history_id, last_poll_at, label, color, created_at, last_minted_at, last_error, watch_expiration FROM gmail_accounts ORDER BY email").all();
         return { accounts: results, configured: gmailConfigured(env) }; }),
       part(async () => {
@@ -3833,7 +4289,7 @@ async function api(request, env, url) {
   }
   if (request.method === "GET" && path === "/api/me") {
     const { results } = await db.prepare("SELECT email, display_name, domain FROM identities WHERE is_active = 1 ORDER BY email").all();
-    return json({ identities: results, forward_to: env.FORWARD_TO, imap_accounts: await imapPublicAll(env), img_key: await imgSessionKey(request, env), brands: Object.keys(brandsCfg(env)) });
+    return json({ identities: results, forward_to: env.FORWARD_TO, imap_accounts: await imapPublicAll(env), img_key: await imgSessionKey(request, env), brands: Object.keys(brandsCfg(env)), brands_off: Object.entries(brandsCfg(env)).filter(([, b]) => b.default === "off").map(([d]) => d), domains: [...lockDomains(env)].sort() });
   }
   if (request.method === "GET" && path === "/api/threads") {
     const limit = Math.min(parseInt(url.searchParams.get("limit") || "50", 10), 500);
@@ -3861,6 +4317,7 @@ async function api(request, env, url) {
       FROM threads t`;
     const binds = [];
     const where = [];
+    if (scope) { where.push(agentScopeSql("t.id", scope.domains)); binds.push(...agentScopeBinds(scope.domains)); }
     // A query's in: decides the folder and the box's is not applied: the device searches with box=all, which leaves
     // Trash out, as Gmail's search does when no in: says otherwise. Hub mail has no Spam folder, so in:spam lists none of it.
     const ops = q ? searchQuery(q) : null, SENT_SQL = "EXISTS (SELECT 1 FROM messages ms WHERE ms.thread_id = t.id AND ms.direction = 'out')";
@@ -3884,6 +4341,9 @@ async function api(request, env, url) {
     // after: and before before: (one range lookup on ix_messages_thread a conversation). has:attachment is the paperclip rule (has_att above).
     if (ops) {
       for (const w of ops.want) where.push({ unread: "t.unread = 1", read: "t.unread = 0", starred: "t.starred = 1", unstarred: "t.starred = 0", att: HAS_ATT_SQL, noatt: `NOT ${HAS_ATT_SQL}` }[w]);
+      // label: / -label: a label of the user's is "l:" + its name in threads.labels; compared as labelKey compares
+      // (case, and a space or slash read as a hyphen; SQLite's lower() folds ASCII only, so a name in other letters must match its case).
+      for (const [list, not] of [[ops.labels, ""], [ops.notLabels, "NOT "]]) for (const name of list) { where.push(`${not}${LABEL_SQL}`); binds.push(name.replace(/[\s/]/g, "-")); }
       const when = [];
       if (ops.after != null) { when.push("md.created_at >= ?"); binds.push(new Date(ops.after).toISOString()); }
       if (ops.before != null) { when.push("md.created_at < ?"); binds.push(new Date(ops.before).toISOString()); }
@@ -3942,6 +4402,29 @@ async function api(request, env, url) {
     return json({ threads, cursor: (await db.prepare("SELECT MAX(seq) mx FROM thread_changes").first())?.mx || 0, gmail_status: await gmailMirrorStatus(db, env) });
   }
   // Bulk state change: one request for up to 2,000 threads (D1 batches of 80 UPDATEs), per-target receipt, IMAP write-back per changed thread.
+  // Labels on hub conversations: POST { ids, add, remove } puts the user's labels on or takes them off, each kept as
+  // "l:" + its name in threads.labels beside the hub's own markers (locked-out, a rule's label), which this never touches. A name is
+  // matched without regard to ASCII case, so "receipts" taken off removes "Receipts"; added, it replaces any spelling already there.
+  // One UPDATE per chunk of conversations; the change feed (thread_changes_upd) carries it to the other devices.
+  if (request.method === "POST" && path === "/api/threads/labels") {
+    const b = await request.json().catch(() => ({}));
+    const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).filter((v) => typeof v === "string" && /^[0-9a-f-]{36}$/.test(v)))].slice(0, 500);
+    const names = (v) => [...new Map((Array.isArray(v) ? v : []).map((n) => String(n ?? "").replace(/[\u0000-\u001f\u007f"]/g, "").replace(/\s+/g, " ").trim().slice(0, 80)).filter(Boolean).map((n) => [n.toLowerCase(), n])).values()].slice(0, 20);
+    const add = names(b.add), remove = names(b.remove).filter((n) => !add.some((a) => a.toLowerCase() === n.toLowerCase()));
+    if (!ids.length) return json({ error: "ids required" }, 400);
+    if (!add.length && !remove.length) return json({ error: "nothing to change" }, 400);
+    const drop = JSON.stringify([...add, ...remove]), put = JSON.stringify(add);
+    let changed = 0;
+    for (let i = 0; i < ids.length; i += 100) {
+      const r = await db.prepare(`UPDATE threads SET labels = (SELECT CASE WHEN count(*) THEN json_group_array(v) ELSE NULL END FROM (
+          SELECT jl.value AS v FROM json_each(CASE WHEN json_valid(threads.labels) THEN threads.labels ELSE '[]' END) jl
+            WHERE NOT (substr(jl.value, 1, 2) = 'l:' AND lower(substr(jl.value, 3)) IN (SELECT lower(value) FROM json_each(?)))
+          UNION ALL SELECT 'l:' || value FROM json_each(?)))
+        WHERE id IN (SELECT value FROM json_each(?))`).bind(drop, put, JSON.stringify(ids.slice(i, i + 100))).run();
+      changed += r.meta?.changes || 0;
+    }
+    return json({ ok: true, changed, add, remove });
+  }
   if (request.method === "POST" && path === "/api/threads/bulk") {
     const b = await request.json().catch(() => ({}));
     const ids = [...new Set((b.ids || []).filter((v) => typeof v === "string" && /^[0-9a-f-]{36}$/.test(v)))].slice(0, 2000);
@@ -3985,7 +4468,7 @@ async function api(request, env, url) {
       const { results: atts } = await db.prepare("SELECT r2_key FROM attachments WHERE message_id = ?").bind(mm.id).all();
       for (const a of atts) if (a.r2_key && !a.r2_key.startsWith("out/")) await env.STORE.delete(a.r2_key).catch(() => {});
       // Tombstone BEFORE the delete: the sweep cannot tell "never indexed" from "deliberately deleted" by key alone,
-      // and the object may outlive the row (a second copy, or a delete that quietly failed under.catch). Written
+      // and the object may outlive the row (a second copy, or a delete that quietly failed under .catch). Written
       // first so a crash between the two leaves a tombstone with no object - harmless - rather than an object with
       // no tombstone, which is the pair that resurrected two August messages on 2026-09-19.
       // The tombstone is written FIRST and its failure ABORTS this message's purge. Swallowing it with catch(_){} and
@@ -4011,7 +4494,7 @@ async function api(request, env, url) {
     const t = await db.prepare("SELECT * FROM threads WHERE id = ?").bind(x[1]).first();
     if (!t) return json({ error: "not found" }, 404);
     if (t.unread && url.searchParams.get("keep_unread") !== "1") await db.prepare("UPDATE threads SET unread = 0 WHERE id = ?").bind(x[1]).run();
-    const { results } = await db.prepare("SELECT id, thread_id, direction, identity, from_addr, from_name, reply_to, to_addrs, cc_addrs, subject, message_id, in_reply_to, body_text, body_html, snippet, size_bytes, status, ingest_source, gmail_forwarded_at, gmail_copy, labels, date_hdr, created_at, auth_results, lock_kept, lock_root, CASE WHEN lock_kept = 1 THEN (SELECT claim FROM address_locks WHERE address = messages.identity) END AS lock_claim FROM messages WHERE thread_id = ? ORDER BY created_at ASC").bind(x[1]).all();
+    const { results } = await db.prepare("SELECT id, thread_id, direction, identity, from_addr, from_name, reply_to, to_addrs, cc_addrs, subject, message_id, in_reply_to, body_text, body_html, snippet, size_bytes, status, ingest_source, gmail_forwarded_at, gmail_copy, labels, date_hdr, created_at, auth_results, lock_kept, lock_root, CASE WHEN lock_kept = 1 THEN (SELECT claim FROM address_locks WHERE address = messages.identity) END AS lock_claim, (category = 'newsletters' OR COALESCE(list_unsubscribe, '') != '') AS listed FROM messages WHERE thread_id = ? ORDER BY created_at ASC").bind(x[1]).all();
     const ids = results.map((r) => r.id);
     let atts = [];
     if (ids.length) {
@@ -4192,7 +4675,7 @@ async function api(request, env, url) {
     // An open of a picture with no row (its mail came before the queue, or was never prefetched) is
     // counted, so the queue's effect is read from the hub's own events.
     try { ctxWaitUntil(logEvent(db, "img_open_upstream", null, u.hostname).catch(() => {})); } catch (_) {}
-    const got = await fetchImageSafely(u);
+    const got = await fetchImageSafely(u, IMG_MAX, { svg: true });
     if (!got.ok) return new Response(got.msg, { status: got.status });
     const res = imgResponse(got.body, got.ct, "upstream"); console.log("img upstream", u.hostname);
     // Past the day allowance, or while another big picture is being kept, it is streamed to the device alone, kept nowhere, and fetched
@@ -4212,12 +4695,28 @@ async function api(request, env, url) {
     } catch (_) { if (big) bigKeepBusy = false; }
     return res;
   }
+  // A message as it arrived (RFC 5322): the app's Show original, Download message and Forward as attachment. Always a
+  // download, sandboxed, never rendered: `?name=` names the file (its subject), as the Gmail attachment route below does.
   if (request.method === "GET" && (x = m(/^\/api\/raw\/([0-9a-f-]{36})$/))) {
     const r = await db.prepare("SELECT raw_key FROM messages WHERE id = ?").bind(x[1]).first();
     if (!r?.raw_key) return json({ error: "not found" }, 404);
     const obj = await env.STORE.get(r.raw_key);
     if (!obj) return json({ error: "object missing" }, 404);
-    return new Response(obj.body, { headers: { "content-type": obj.httpMetadata?.contentType || "message/rfc822", "content-disposition": `attachment; filename="${x[1]}.eml"`, "cache-control": "no-store, private", "x-content-type-options": "nosniff" } });
+    return new Response(obj.body, { headers: { "content-type": "message/rfc822", "content-disposition": emlDisposition(url.searchParams.get("name"), x[1]), "cache-control": "no-store, private", "x-content-type-options": "nosniff", "content-security-policy": "sandbox; default-src 'none'" } });
+  }
+  // A Gmail message as it arrived, read with the account's token (format=raw), for the same three.
+  if (request.method === "GET" && (x = m(/^\/api\/gmail\/raw\/([^/]+)\/([A-Za-z0-9_-]+)$/))) {
+    const email = lc(decodeURIComponent(x[1]));
+    const acct = await db.prepare("SELECT email FROM gmail_accounts WHERE email = ? AND status = 'active'").bind(email).first();
+    if (!acct) return json({ error: "unknown account" }, 404);
+    let bytes;
+    try {
+      const tok = await gmailAccessToken(env, email);
+      const r = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${x[2]}?format=raw`, { headers: { authorization: "Bearer " + tok.access_token } });
+      if (!r.ok) return json({ error: `gmail ${r.status}` }, r.status === 404 ? 404 : 502);
+      bytes = b64uBytes(String((await r.json()).raw || ""));
+    } catch (e) { return json({ error: e?.message || "fetch failed" }, 502); }
+    return new Response(bytes, { headers: { "content-type": "message/rfc822", "content-disposition": emlDisposition(url.searchParams.get("name"), x[2]), "cache-control": "no-store, private", "x-content-type-options": "nosniff", "content-security-policy": "sandbox; default-src 'none'" } });
   }
   // Inline images in GMAIL mail had no way to load. proxyImages() resolves a `cid:` reference by looking the attachment up and
   // using its `url`: the hub adapter supplies one (`/api/att/<id>`), the Gmail adapter supplied none, so `cid()` returned "" and
@@ -4285,10 +4784,14 @@ async function api(request, env, url) {
     const body = await request.json();
     const parent = await db.prepare("SELECT * FROM messages WHERE id = ?").bind(x[1]).first();
     if (!parent) return json({ error: "not found" }, 404);
+    // quote_thread puts the conversation under the text (threadQuote). Only on a plain reply with no HTML of its own, where the text part
+    // is the whole message: a letterhead reply quotes in its frame, and an HTML part would not carry it. Without it the text goes as given.
+    if (body.quote_thread && (!body.plain || body.html)) return json({ error: "quote_thread is for a plain reply (plain: true, no html)", code: "bad_request" }, 400);
     const own = await ownDomains(db, env);
     const d = replyDefaults(parent, own, body.mode === "all" ? "all" : "one");
+    const text = body.quote_thread ? await threadQuote(db, parent, body.text) : body.text;
     try {
-      return json(await sendMail(env, { from: body.from || d.from, from_name: body.from_name, to: body.to || d.to, cc: body.cc ?? d.cc, subject: body.subject || d.subject, text: body.text, html: body.html, plain: body.plain, reply_to_id: parent.id, attachments: body.attachments, inline_images: body.inline_images, idempotency_key: body.idempotency_key }, { dryRun: !!x[2] }));
+      return json(await sendMail(env, { from: body.from || d.from, from_name: body.from_name, to: body.to || d.to, cc: body.cc ?? d.cc, bcc: body.bcc, subject: body.subject || d.subject, text, html: body.html, plain: body.plain, letterhead: body.letterhead, reply_to_id: parent.id, quote: body.quote, attachments: body.attachments, inline_images: body.inline_images, idempotency_key: body.idempotency_key }, { dryRun: !!x[2] }));
     } catch (e) { return sendErr(e); }
   }
   if (request.method === "POST" && (x = m(/^\/api\/messages\/([0-9a-f-]{36})\/forward$/))) {
@@ -4697,6 +5200,14 @@ async function api(request, env, url) {
       }
       const sealed = await sealToken(env, JSON.stringify(draft), id, "drafts");
       payload = { enc: sealed.enc, iv: sealed.iv, subject: draft.subject || "", to: draft.to || "" };
+      // "Hold it if someone replies first": the reply box as a draft's content, sealed beside the message, so a reply
+      // held at its time goes back to Drafts as it was written. Only for a reply, with its conversation.
+      if (b.hold != null) {
+        const h = b.hold, key = String(h?.key || ""), hs = JSON.stringify(h || null);
+        if (!b.ref || !h || typeof h !== "object" || h.kind !== "reply" || !key.includes("|") || key.length > 300 || hs.length > 300_000) return json({ error: "hold needs ref and a reply draft's content (kind reply, key)" }, 400);
+        const hk = await sealToken(env, hs, `${id}|hold`, "drafts");
+        payload.hold = { enc: hk.enc, iv: hk.iv };
+      }
     }
     await db.prepare("INSERT INTO scheduled_actions (id, kind, account, ref, due_at, payload, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)").bind(id, b.kind, account, b.ref || null, due.toISOString(), JSON.stringify(payload), now()).run();
     await logEvent(db, "scheduled", null, `${b.kind} ${account} ${b.ref || ""} due ${due.toISOString()}`);
@@ -4942,7 +5453,7 @@ async function api(request, env, url) {
   // ---- How new a domain is. Asked only after a brand alarm has already fired, so normal mail never comes here;
   // answered from D1 (30 days for a date, 1 day for a failed lookup), from the domain's own registry otherwise. Never more than 60
   // lookups per 15 minutes. The registry is found in IANA's RDAP directory: the rdap.org relay answers Cloudflare's servers with a
-  // 403 page (measured from a Worker), while the registries answer them directly (.info in 86 ms,.com in 135 ms).
+  // 403 page (measured from a Worker), while the registries answer them directly (.info in 86 ms, .com in 135 ms).
   if (request.method === "GET" && path === "/api/domain-age") {
     const raw = lc(url.searchParams.get("d")).replace(/^www\./, ""); const parts = raw.split(".");
     const domain = parts.length > 2 && /^(co|com|net|org|ac|gov|ne|or)\.[a-z]{2}$/.test(parts.slice(-2).join(".")) ? parts.slice(-3).join(".") : parts.slice(-2).join(".");
@@ -5148,7 +5659,7 @@ async function api(request, env, url) {
 async function hmac(secret, data) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
-  return btoa(String.fromCharCode(...new Uint8Array(sig))).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+  return b64u8(sig).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
 }
 // Sessions carry a generation number; bumping it (Settings → Sign out everywhere) invalidates every cookie ever issued.
 // The generation is read from D1 at most every SESSION_GEN_TTL_MS per isolate, not on every check: a D1 round trip is a median 16 ms
@@ -5232,7 +5743,7 @@ h1{font-size:22px;margin:0 0 6px}p{margin:0 0 20px;color:var(--mut)}a{display:in
 <body><main><div><img src="/icons/icon-192.png?v=ghost1" width="64" height="64" alt=""><h1>You're signed in</h1><p>Sherit Mail is opening. You can close this tab.</p>
 <a href="${attr}">Open Sherit Mail</a></div></main><script>location.replace(${JSON.stringify(target).replace(/</g, "\\u003c")});</script></body></html>`;
 };
-const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const b64url = (buf) => b64u8(buf).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 async function googleCallback(request, env, url) {
   // Logged through reserveSlot: at most 20 a quarter-hour, since anyone can call this URL and each log was a D1 write.
   const fail = (why, status = 400) => { reserveSlot(env.DB, "google_login_fail", 20, String(why).slice(0, 300)).catch(() => {}); return html(`<p>Sign-in failed: ${esc(why)}. <a href="/">Back</a></p>`, status, NO_SCRIPT); };
@@ -5310,7 +5821,10 @@ const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
 // construction: the callback still requires only GMAIL_SCOPE, so an account connected without them keeps working and the client
 // simply does not query Google for it.
 const CONTACTS_SCOPES = "https://www.googleapis.com/auth/contacts.other.readonly https://www.googleapis.com/auth/contacts.readonly";
-const b64u8 = (u8) => btoa(String.fromCharCode(...u8));
+// Bytes to base64 in 32 KiB slices (a function declaration, so every caller above sees it). Spreading the whole array into
+// String.fromCharCode passes one argument per byte, and V8 throws "RangeError: Maximum call stack size exceeded" past about 110,000:
+// sealToken failed so on any draft or Send later over about 110 KB. test/bigbytes.mjs keeps the spread out of src/.
+function b64u8(b) { const u = b instanceof Uint8Array ? b : new Uint8Array(b); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const gmailConfigured = (env) => !!(env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET && env.GMAIL_TOKEN_KEY);
 // Imported / derived keys are kept per isolate (non-extractable CryptoKey objects): the import and the HKDF derivation were paid on
@@ -5370,7 +5884,7 @@ const CONNECT_BADGE = {
 };
 let connectCspP = null;
 const connectCsp = () => (connectCspP ||= crypto.subtle.digest("SHA-256", new TextEncoder().encode(CONNECT_CSS))
-  .then((d) => `default-src 'none'; style-src 'sha256-${btoa(String.fromCharCode(...new Uint8Array(d)))}'; img-src 'self'; base-uri 'none'; form-action 'none'`));
+  .then((d) => `default-src 'none'; style-src 'sha256-${b64u8(d)}'; img-src 'self'; base-uri 'none'; form-action 'none'`));
 // `ok` picks the badge; `pill` is shown highlighted (the address connected); every string is plain text, escaped here.
 async function connectPage({ ok = false, title, pill = "", text = "", note = "", link = null }, status = 200, extra = {}) {
   const body = `<main class="card ${ok ? "ok" : "no"}"><div class="art"><img src="/icons/icon-512.png" alt="" width="112" height="112"><span class="badge">${CONNECT_BADGE[ok ? "ok" : "no"]}</span></div>`
@@ -5731,7 +6245,7 @@ class ImapClient {
   }
   async list() { const r = await this.cmd('LIST "" "*"'); return r.untagged.map((u) => u.line.match(/^\* LIST \(([^)]*)\) (?:"([^"]*)"|(\S+)) (?:"((?:[^"\\]|\\.)*)"|(\S+))$/)).filter(Boolean).map((m) => ({ attrs: m[1].split(" ").filter(Boolean).map((a) => a.toLowerCase()), delim: m[2] ?? m[3], name: (m[4] ?? m[5]).replace(/\\(["\\])/g, "$1") })); }
   async select(folder) { const r = await this.cmd(`SELECT ${imapQuote(folder)}`); const info = { folder, exists: 0, uidvalidity: null, uidnext: null }; for (const u of [...r.untagged, { line: r.status }]) { let m; if ((m = u.line.match(/^\* (\d+) EXISTS/))) info.exists = +m[1]; if ((m = u.line.match(/UIDVALIDITY (\d+)/))) info.uidvalidity = +m[1]; if ((m = u.line.match(/UIDNEXT (\d+)/))) info.uidnext = +m[1]; } this.selected = folder; return info; }
-  async uidSearch(q) { const r = await this.cmd(`UID SEARCH ${q}`); const out = []; for (const u of r.untagged) if (u.line.startsWith("* SEARCH")) out.push(...u.line.slice(8).trim().split(/\s+/).filter(Boolean).map(Number)); return out; }
+  async uidSearch(q) { const r = await this.cmd(`UID SEARCH ${q}`); const out = []; for (const u of r.untagged) if (u.line.startsWith("* SEARCH")) for (const n of u.line.slice(8).trim().split(/\s+/)) if (n) out.push(Number(n)); return out; }   // not push(...all): a mailbox past ~110,000 UIDs overflows the call stack
   async uidFetch(set, items) {
     const r = await this.cmd(`UID FETCH ${set} (${items})`); const out = [];
     for (const u of r.untagged) {
@@ -5786,6 +6300,8 @@ function searchTerms(q) {
     if (t.trim()) out.push(t.trim()); }
   return out;
 }
+const LABEL_SQL = `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(t.labels) THEN t.labels ELSE '[]' END) jl
+        WHERE substr(jl.value, 1, 2) = 'l:' AND lower(replace(replace(substr(jl.value, 3), ' ', '-'), '/', '-')) = lower(?))`;
 // A conversation holds a file: GET /api/threads' has_att and its has:attachment search (see the comment there).
 const HAS_ATT_SQL = `EXISTS (SELECT 1 FROM messages ma JOIN attachments a ON a.message_id = ma.id WHERE ma.thread_id = t.id
         AND NOT (COALESCE(trim(a.content_id, '<> '), '') <> '' AND instr(COALESCE(ma.body_html, ''), 'cid:' || trim(a.content_id, '<> ')) > 0))`;
@@ -5803,15 +6319,18 @@ function searchWhen(v, now) {
   m = /^(\d{1,4})([dmy])$/i.exec(v); if (m) { const n = +m[1], t = new Date(now); if (/d/i.test(m[2])) t.setDate(t.getDate() - n); else if (/m/i.test(m[2])) t.setMonth(t.getMonth() - n); else t.setFullYear(t.getFullYear() - n); return t.getTime(); }
   return null;
 }
+// label: and -label: as client/store.js reads them: the name as typed, compared by labelKey.
+const labelKey = (n) => String(n || "").toLowerCase().replace(/[\s/]/g, "-");
 export function searchQuery(q, now = Date.now()) {
-  const s = { text: "", in: [], notIn: [], want: [], after: null, before: null, ops: false }; const words = [];
-  for (const m of String(q || "").matchAll(/(?:[a-z]+:)?"[^"]*"|\S+/gi)) {
-    const tok = m[0], o = /^(-?)(in|is|has|after|before|newer|older|newer_than|older_than):(.+)$/i.exec(tok);
-    const neg = !!(o && o[1]), op = o ? o[2].toLowerCase() : "", v = o ? o[3].toLowerCase() : "";
-    if (op === "in" && SEARCH_IN[v]) (neg ? s.notIn : s.in).push(SEARCH_IN[v]);
+  const s = { text: "", in: [], notIn: [], want: [], labels: [], notLabels: [], after: null, before: null, ops: false }; const words = [];
+  for (const m of String(q || "").matchAll(/(?:-?[a-z]+:)?"[^"]*"|\S+/gi)) {
+    const tok = m[0], o = /^(-?)(in|is|has|label|after|before|newer|older|newer_than|older_than):(.+)$/i.exec(tok);
+    const neg = !!(o && o[1]), op = o ? o[2].toLowerCase() : "", v = o ? o[3].toLowerCase() : "", lv = op === "label" ? o[3].replace(/^"([^"]*)"$/, "$1").trim() : "";
+    if (op === "label" && lv && !lv.includes('"')) (neg ? s.notLabels : s.labels).push(lv);
+    else if (op === "in" && SEARCH_IN[v]) (neg ? s.notIn : s.in).push(SEARCH_IN[v]);
     else if (op === "is" && SEARCH_IS[v]) s.want.push(SEARCH_IS[v][neg ? 1 : 0]);
     else if (op === "has" && (v === "attachment" || v === "attachments")) s.want.push(neg ? "noatt" : "att");
-    else if (op && op !== "in" && op !== "is" && op !== "has" && searchWhen(v, now) != null && (/_than$/.test(op) === /^\d{1,4}[dmy]$/.test(v))) {
+    else if (op && op !== "in" && op !== "is" && op !== "has" && op !== "label" && searchWhen(v, now) != null && (/_than$/.test(op) === /^\d{1,4}[dmy]$/.test(v))) {
       const at = searchWhen(v, now), late = (op === "after" || op === "newer" || op === "newer_than") !== neg;
       if (late) s.after = s.after == null ? at : Math.max(s.after, at); else s.before = s.before == null ? at : Math.min(s.before, at);
     } else { words.push(tok); continue; }
@@ -6002,8 +6521,8 @@ async function imapSyncAccountLeased(env, acct, { backfill = 0, sweep = false, i
     if (roles.sent) { try { out.sent = await imapSyncSent(env, c, acct, roles.sent, token); } catch (e) { out.sent = { error: e?.message }; try { await db.prepare("UPDATE imap_folders SET last_error = ? WHERE account = ? AND folder = ?").bind(String(e?.message || e).slice(0, 300), acct.email, roles.sent).run(); } catch (_) {} if (/lost its lease/.test(String(e?.message))) throw e; } }
     out.ms = Date.now() - started; out.caps = [...c.caps].filter((x) => ["MOVE", "UIDPLUS", "CONDSTORE", "IDLE", "SPECIAL-USE"].includes(x));
     if (out.fetched || out.backfilled || out.removed || out.flagsChanged) { await logEvent(db, "imap_sync", null, `${acct.email} new=${out.fetched} dup=${out.dup} backfill=${out.backfilled} flags=${out.flagsChanged} removed=${out.removed} ${out.ms}ms`); if (out.recent) { const preview = await notifyPreview(env); const items = []; for (const it of out.items) { const mm = await db.prepare("SELECT from_addr, from_name, subject, snippet, thread_id FROM messages WHERE id = ?").bind(it.id).first(); if (mm) items.push({ thread: mm.thread_id, from: mm.from_name ? `${mm.from_name} <${mm.from_addr}>` : mm.from_addr, subject: mm.subject, snippet: mm.snippet, addr: mm.from_addr }); }
-      const quiet = await quietRules(env), kept = [];
-      for (const it of items) { const q = quietMatch(quiet, it.addr, it.subject); if (q) await quietHit(env, q, `imap ${acct.email} ${it.addr}`); else kept.push(it); }
+      const quiet = await quietRules(env), muted = await mutedKeys(env), kept = [];
+      for (const it of items) { if (muted.has("hub|" + it.thread)) continue; const q = quietMatch(quiet, it.addr, it.subject); if (q) await quietHit(env, q, `imap ${acct.email} ${it.addr}`); else kept.push(it); }
       const recent = out.recent - (items.length - kept.length); items.length = 0; for (const { addr, ...it } of kept) items.push(it);
       if (recent <= 0) {} else if (recent <= 4 && items.length === recent) { for (const it of items) await sendPush(env, mailPush(preview, { kind: "imap", account: "hub", label: acct.email, ...it })); } else await sendPush(env, mailPushSummary(preview, { kind: "imap", account: "hub", label: acct.email, items, count: recent }), { keys: items.filter((it) => it.thread).map((it) => `hub|${it.thread}`) }); } }
     return out;
@@ -6447,14 +6966,23 @@ async function notifyButtons(env) {
   try { const r = await env.DB.prepare("SELECT value FROM prefs WHERE key = 'notifyButtons'").first(); const v = r ? JSON.parse(r.value) : null; if (Array.isArray(v)) return [...new Set(v.filter((x) => NOTIFY_BUTTONS.includes(x)))].slice(0, 3); } catch (_) {}
   return NOTIFY_BUTTONS_DEFAULT;
 }
+// The conversations the user muted: the client keeps them in prefs.muted as its thread keys ("hub|<thread>", "<gmail>|<thread>").
+// New mail in one is archived at the client's next sync (applyMuted), as Gmail's mute sends replies "directly to your archive"; it was
+// still announced on every device, the push paths never reading the list. Now none of them announces it.
+async function mutedKeys(env) {
+  try { const r = await env.DB.prepare("SELECT value FROM prefs WHERE key = 'muted'").first(); const v = r ? JSON.parse(r.value) : []; return new Set(Array.isArray(v) ? v.map(String) : []); }
+  catch (_) { return new Set(); }
+}
 async function notifyPolicy(env, account = null) {
   const { results } = await env.DB.prepare("SELECT key, value FROM prefs WHERE key IN ('notify', 'notifyByAccount')").all();
   let mode = "all", by = {};
   for (const r of results) { try { if (r.key === "notify") mode = JSON.parse(r.value); else by = JSON.parse(r.value) || {}; } catch (_) {} }
-  return { mode, by, for: (acct) => by[lc(acct)] || mode };
+  // Hub mail is asked about by the address it came to: that address's own choice, then its domain's (Settings > Accounts > Domains),
+  //  then the Domains entry's ("hub"), which earlier versions never applied to domain mail. Gmail and work mail: their account.
+  return { mode, by, for: (acct, hub = false) => by[lc(acct)] || (hub ? by["hub:" + (lc(acct).split("@")[1] || "")] || by.hub : null) || mode };
 }
-function shouldNotify(policy, { category, rule, fromAddr, senderStatus, account }) {
-  const mode = typeof policy === "string" ? policy : policy.for(account);
+function shouldNotify(policy, { category, rule, fromAddr, senderStatus, account, hub = false }) {
+  const mode = typeof policy === "string" ? policy : policy.for(account, hub);
   if (mode === "none" || (rule?.action === "block" && senderStatus !== "accepted") || senderStatus === "blocked") return false;
   if (mode === "priority") return rule?.action === "priority";
   if (mode === "smart") return rule?.action === "priority" || (category === "personal" && senderStatus !== "pending" && !AUTO_LOCAL_RE.test(lc(fromAddr)));
@@ -6939,6 +7467,57 @@ function restampDate(raw) {
     return btoa(head + str.slice(end)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   } catch (_) { return raw; }
 }
+// ---------- A scheduled reply held when someone else writes first ----------
+// Someone else wrote in the conversation after the reply was scheduled: an incoming message from an address that is not one of yours and
+// is not an automatic reply (RFC 3834's Auto-Submitted, other than "no": an out-of-office does not hold a reply). Answers true or false;
+// throws when the conversation could not be read, and the caller decides.
+const autoSubmitted = (v) => !!v && !/^\s*no\b/i.test(String(v));
+async function someoneWroteSince(env, a) {
+  const db = env.DB, since = a.created_at;
+  const mine = new Set((await db.prepare("SELECT lower(email) e FROM identities UNION SELECT lower(email) e FROM gmail_accounts").all()).results.map((r) => r.e));
+  if (a.account === "hub") {
+    const { results } = await db.prepare("SELECT from_addr, raw_key FROM messages WHERE thread_id = ? AND direction = 'in' AND created_at > ? ORDER BY created_at").bind(a.ref, since).all();
+    for (const r of results) {
+      if (mine.has(lc(r.from_addr))) continue;
+      let head = ""; try { const o = r.raw_key ? await env.STORE.get(r.raw_key, { range: { offset: 0, length: 65536 } }) : null; if (o) { const t = await o.text(), e = t.search(/\r?\n\r?\n/); head = e < 0 ? t : t.slice(0, e); } } catch (_) {}
+      const m = head.replace(/\r?\n[ \t]+/g, " ").match(/^Auto-Submitted:\s*([^\r\n]*)/im);
+      if (!autoSubmitted(m && m[1])) return true;
+    }
+    return false;
+  }
+  const tok = await gmailAccessToken(env, a.account);
+  const th = await gmailApi(tok.access_token, `threads/${encodeURIComponent(a.ref)}?format=metadata&metadataHeaders=From&metadataHeaders=Auto-Submitted`);
+  const after = Date.parse(since) || 0;
+  for (const m of th.messages || []) {
+    const labels = m.labelIds || [], hs = (m.payload?.headers || []), h = (n) => hs.find((x) => lc(x.name) === n)?.value || "";
+    if (Number(m.internalDate || 0) <= after || labels.includes("SENT") || labels.includes("DRAFT")) continue;
+    if (lc(addrOnly(h("from"))) === lc(a.account) || mine.has(lc(addrOnly(h("from"))))) continue;
+    if (!autoSubmitted(h("auto-submitted"))) return true;
+  }
+  return false;
+}
+// The held reply goes to Drafts as it was written: the reply box's content sealed at scheduling, and the files the message carried (a
+// hub message's own list; a Gmail message's MIME parts), up to what a draft keeps. Written through the drafts route, so every device's
+// Drafts gets it as any other draft. Answers the draft id and how many files could not be kept.
+async function holdToDrafts(env, a, payload, draft) {
+  const db = env.DB, content = JSON.parse(await openToken(env, payload.hold.enc, payload.hold.iv, `${a.id}|hold`, "drafts"));
+  let files = [];
+  if (a.account === "hub") files = (draft.attachments || []).filter((x) => x && x.content && x.filename).map((x) => ({ name: String(x.filename).slice(0, 200), type: String(x.type || "application/octet-stream").slice(0, 120), bytes: unb64(String(x.content).replace(/\s+/g, "")) }));
+  else if (draft.raw) { try { const p = await PostalMime.parse(unb64(String(draft.raw).replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, ""))); files = (p.attachments || []).filter((x) => !(x.disposition === "inline" && x.contentId)).map((x) => ({ name: String(x.filename || "file").slice(0, 200), type: String(x.mimeType || "application/octet-stream").slice(0, 120), bytes: x.content instanceof Uint8Array ? x.content : new Uint8Array(x.content) })); } catch (_) {} }
+  const id = uuid(), refs = []; let held = 0, lost = 0;
+  for (const f of files) {
+    if (!f.bytes.byteLength || held + f.bytes.byteLength > DRAFT_FILES_MAX) { lost++; continue; }
+    const fid = uuid(), key = `drafts/${id}/${fid}`;
+    await env.STORE.put(key, f.bytes, { httpMetadata: { contentType: f.type } });
+    await db.prepare("INSERT INTO draft_files (id, draft_id, name, type, size, r2_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(fid, id, f.name, f.type, f.bytes.byteLength, key, now()).run();
+    held += f.bytes.byteLength; refs.push({ id: fid, name: f.name, type: f.type, size: f.bytes.byteLength });
+  }
+  const body = { base_rev: 0, kind: "reply", thread_key: content.key, from: content.from || "", to: content.to || "", subject: content.subject || "", snippet: String(content.text || "").replace(/\s+/g, " ").trim().slice(0, 200), n_files: refs.length, device: "scheduled", file_ids: refs.map((r) => r.id), content: { ...content, files: refs } };
+  const url = new URL(`https://x.invalid/api/drafts/${id}`);   // the drafts route, called in-process: the host is never used
+  const r = await api(new Request(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), env, url);
+  if (!r.ok) { await draftFilesDrop(env, id).catch(() => {}); throw new Error(`the held reply could not be put in Drafts (${r.status})`); }
+  return { id, lost };
+}
 // ---------- Scheduler: snooze / send later / reminders, run by the one-minute cron ----------
 async function runScheduled(env) {
   const db = env.DB;
@@ -6977,6 +7556,21 @@ async function runScheduled(env) {
         await sendPush(env, { kind: "reminder", account: a.account, ref: a.ref, title: payload.title || "Reminder", body: a.account === "hub" ? (payload.note || payload.subject || "") : `in ${a.account}`, url: a.ref ? `/?account=${encodeURIComponent(a.account)}&thread=${encodeURIComponent(a.ref)}` : "/" });
       } else if (a.kind === "send_later") {
         const draft = JSON.parse(await openToken(env, payload.enc, payload.iv, a.id, "drafts"));
+        // "Hold it if someone replies first": someone else wrote since it was scheduled, so it is not sent; it goes back
+        // to Drafts. A conversation that could not be read sends as scheduled (a failed look is not a reply), except Gmail's rate limit,
+        // which waits like the send would.
+        if (payload.hold && a.ref) {
+          let wrote = false;
+          try { wrote = await someoneWroteSince(env, a); }
+          catch (e) { if (e?.rateLimited) throw e; await logEvent(db, "scheduled_look", null, `send_later ${a.account} ${a.ref}: the conversation could not be read (${String(e?.message || e).slice(0, 120)}); sent as scheduled`); }
+          if (wrote) {
+            const held = await holdToDrafts(env, a, payload, draft);
+            await db.prepare("UPDATE scheduled_actions SET status = 'done', done_at = ?, payload = NULL, error = ? WHERE id = ?").bind(now(), "held: someone replied first; back in Drafts", a.id).run();
+            await logEvent(db, "scheduled_done", null, `send_later ${a.account} ${a.ref} held: someone replied first (draft ${held.id})`);
+            try { await sendPush(env, { kind: "held", account: a.account, ref: a.ref, title: "Scheduled reply held back", body: `Someone wrote first, so “${draft.subject || payload.subject || "your reply"}” was not sent. It is in Drafts${held.lost ? ` (${held.lost === 1 ? "a file" : held.lost + " files"} could not be kept)` : ""}.`, url: `/?account=${encodeURIComponent(a.account)}&thread=${encodeURIComponent(a.ref)}` }); } catch (_) {}
+            continue;
+          }
+        }
         let ref;
         if (a.account === "hub") { const r = draft.forward_of ? await forwardMessage(env, String(draft.forward_of), draft) : await sendMail(env, draft); ref = r.id || r.message_id || a.ref; }
         else { const tok = await gmailAccessToken(env, a.account); const r = await gmailApi(tok.access_token, "messages/send", { method: "POST", body: JSON.stringify({ raw: restampDate(draft.raw), ...(draft.threadId ? { threadId: draft.threadId } : {}) }) }); ref = r.id; }
@@ -6988,6 +7582,13 @@ async function runScheduled(env) {
       await db.prepare("UPDATE scheduled_actions SET status = 'done', done_at = ?, payload = CASE WHEN kind = 'send_later' THEN NULL ELSE payload END WHERE id = ?").bind(now(), a.id).run();
       await logEvent(db, "scheduled_done", null, `${a.kind} ${a.account} ${a.ref || ""}`);
     } catch (e) {
+      // Gmail's rate limit (429, or 403 for rate) is a wait, not a failure: nothing was done, so the action goes back
+      // to pending and the next minute's run tries again, for up to an hour past its time; then it fails as before.
+      if (e?.rateLimited && Date.now() - (Date.parse(a.due_at) || 0) < 3_600_000) {
+        await db.prepare("UPDATE scheduled_actions SET status = 'pending', error = ? WHERE id = ? AND status = 'running'").bind("Gmail is rate-limiting this account; trying again", a.id).run();
+        await logEvent(db, "scheduled_wait", null, `${a.kind} ${a.account} ${a.ref || ""} rate-limited; retries next minute`);
+        continue;
+      }
       await db.prepare("UPDATE scheduled_actions SET status = 'failed', error = ?, done_at = ? WHERE id = ?").bind(String(e?.message || e).slice(0, 300), now(), a.id).run();
       await logEvent(db, "scheduled_fail", null, `${a.kind} ${a.account} ${a.ref || ""} ${e?.message}`);
       await sendPush(env, { kind: "error", title: `${a.kind.replace("_", " ")} failed`, body: String(e?.message || e).slice(0, 120), url: "/" }).catch(() => {});
@@ -7008,8 +7609,17 @@ async function gmailCachedToken(env, email) {
 async function gmailApi(accessToken, path, o = {}) {
   const r = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/" + path, { ...o, headers: { authorization: "Bearer " + accessToken, ...(o.body ? { "content-type": "application/json" } : {}), ...(o.headers || {}) } });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j.error?.message || `http ${r.status}`), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(j.error?.message || `http ${r.status}`), { status: r.status, rateLimited: gmailRateLimited(r.status, j) });
   return j;
+}
+// Gmail says "over the rate" with a 403 as well as a 429: 403 userRateLimitExceeded or rateLimitExceeded. Any other 403
+// (no permission, the domain's policy, the project's daily cap) stays a refusal. `status` keeps Gmail's own number: the send claims read
+// a 403 as "not sent", which a rate refusal is.
+const GMAIL_RATE_REASONS = new Set(["rateLimitExceeded", "userRateLimitExceeded"]);
+function gmailRateLimited(status, body) {
+  if (status === 429) return true; if (status !== 403) return false;
+  const e = (body && body.error) || {};
+  return (e.errors || []).some((x) => GMAIL_RATE_REASONS.has(x && x.reason)) || e.status === "RESOURCE_EXHAUSTED" || (e.details || []).some((x) => x && x.reason === "RATE_LIMIT_EXCEEDED");
 }
 // One account's slice of the poll, so a Pub/Sub push can run exactly the same path for a single mailbox without touching the others.
 // ---------- Gmail push (Cloud Pub/Sub) ----------
@@ -7196,7 +7806,7 @@ export async function gmailMirrorCommit(db, a, w) {
   const chunks = (xs) => { const out = []; let cur = [], size = 2; for (const x of xs) { const n = JSON.stringify(x).length + 1; if (cur.length && (cur.length >= 100 || size + n > 50_000)) { out.push(cur); cur = []; size = 2; } cur.push(x); size += n; } if (cur.length) out.push(cur); return out; };
   w.progress = { ...w.progress, v: (pv || 0) + 1 };
   const st = [];
-  // The changed list is materialized first, so each message is found by its primary key: as `FROM (SELECT...) AS j` SQLite walked the
+  // The changed list is materialized first, so each message is found by its primary key: as `FROM (SELECT ...) AS j` SQLite walked the
   // account's whole date index to change a few (~7,600 rows a run in production; 67.6 ms -> 0.11 ms locally).
   for (const c of chunks(w.relabel || [])) st.push(db.prepare(`WITH j AS MATERIALIZED (SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.l') AS l, json_extract(value, '$.h') AS h FROM json_each(?)) UPDATE gmail_messages SET labels = j.l, history_id = COALESCE(j.h, gmail_messages.history_id), updated_at = ? FROM j WHERE gmail_messages.account = ? AND gmail_messages.id = j.id AND ${newer("gmail_messages", "j.h")} AND ${guard}`).bind(JSON.stringify(c), ts, a.email, ...cas));
   for (const c of chunks(w.stubs || [])) st.push(db.prepare(`INSERT INTO gmail_messages (account, id, thread_id, labels, internal_date, meta, history_id, updated_at) SELECT ?, json_extract(value, '$.id'), json_extract(value, '$.t'), json_extract(value, '$.l'), NULL, NULL, json_extract(value, '$.h'), ? FROM json_each(?) WHERE ${guard} ON CONFLICT(account, id) DO UPDATE SET labels = excluded.labels, history_id = COALESCE(excluded.history_id, gmail_messages.history_id), updated_at = excluded.updated_at WHERE ${newer("gmail_messages", "excluded.history_id")}`).bind(a.email, ts, JSON.stringify(c), ...cas));
@@ -7601,7 +8211,7 @@ async function gmailPollOnce(env, a, rules, policy, { spam = [] } = {}) {
     await logEvent(db, "gmail_poll_reset", null, `${a.email} cursor expired; caught up ${caught} inbox message(s) since ${new Date(sinceMs).toISOString()}`);
     r = { historyId: prof.historyId };
   }
-  let blocked = 0, dropped = 0, quiet = null; const fresh = [];
+  let blocked = 0, dropped = 0, quiet = null, muted = null; const fresh = [];
   if (added.size && typeof rules === "function") rules = await rules();   // read only when there is mail to screen (callers pass a loader)
   const mentionRules = mentionRulesLoader(db); let ownP = null; const own = () => (ownP ??= ownAddresses(env)), budget = { left: MENTION_RUN_MAX, capped: 0 };
   const notifyMode = typeof policy === "string" ? policy : policy?.for?.(a.email);
@@ -7652,6 +8262,7 @@ async function gmailPollOnce(env, a, rules, policy, { spam = [] } = {}) {
     else { const senderStatus = await touchSender(db, addr, a.email, rules); await unsubNoteArrival(db, unsubJobs, addr, subject, Date.now(), id); const wanted = said === "kept" && notifyMode !== "none";   // it mentions the user's words: notified unless notifications are off
       let notify = wanted || shouldNotify(policy, { category: rule?.category || (AUTO_LOCAL_RE.test(addr) ? "notifications" : "personal"), rule, fromAddr: addr, senderStatus, account: a.email });
       if (notify && !wanted) { quiet ??= await quietRules(env); const q = quietMatch(quiet, addr, subject); if (q) { notify = false; await quietHit(env, q, `${a.email} ${addr}`); } }
+      if (notify && thread) { muted ??= await mutedKeys(env); if (muted.has(`${a.email}|${thread}`)) notify = false; }   // a muted conversation is not announced, even for a mention
       fresh.push({ id, thread, from, subject, snippet, priority: wanted || rule?.action === "priority", notify }); }
   }
   // Spam arrivals the mirror read in this lease (gmailMirrorOnce). Only a sender with a mention rule is looked at: mentioning a word it is
@@ -7664,9 +8275,11 @@ async function gmailPollOnce(env, a, rules, policy, { spam = [] } = {}) {
       const from = hdrVal(meta, "From"), subject = hdrVal(meta, "Subject"), mr = matchMention(await mentionRules(), addrOnly(from), a.email);
       if (!mr) continue;
       // Out of Spam only on Gmail's own DMARC pass for the From domain: the rule matches the From as written, and a
-      // spoofed sender in a ruled domain was moved to the inbox with a priority push. The topmost Authentication-Results is Gmail's.
+      // spoofed sender in a ruled domain was moved to the inbox with a priority push. The topmost Authentication-Results is Gmail's, read
+      // by the strict parser in Gmail's own clause order: for a From domain with no DMARC record Gmail writes no dmarc
+      // clause, and a bounce address printed bare in its spf comment could add the only one.
       let proven = false;
-      try { const g = await gmailApi(at, `messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Authentication-Results`); const ar = (g?.payload?.headers || []).find((h) => /^authentication-results$/i.test(h.name))?.value || ""; proven = dmarcProves(ar, "mx.google.com", addrOnly(from)); } catch (_) {}
+      try { const g = await gmailApi(at, `messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Authentication-Results`); const ar = (g?.payload?.headers || []).find((h) => /^authentication-results$/i.test(h.name))?.value || ""; proven = dmarcProvesForUnsub(ar, "mx.google.com", addrOnly(from)); } catch (_) {}
       if (!proven) { await logEvent(db, "mention_spam_unproven", id, `${a.email} ${addrOnly(from)}`); continue; }
       const said = await mentionDecide(env, at, a.email, mr, { id, from, subject, spam: true, own, budget });
       if (said === "rescued") fresh.push({ id, thread: meta.threadId || null, from, subject, snippet: meta.snippet || "", priority: true, notify: notifyMode !== "none" });
@@ -7820,12 +8433,14 @@ export default {
     //  outage it was there to catch. The real one is below, and it reads a row.)
     // ---- Client shell (public: code only, no data) ----
     // /, /app.js and /sw.js stay here: the first checks the session, the other two carry the build version. Everything immutable
-    // (the SQLite engine, the search worker, the icons) is served from./public as Workers Static Assets: those requests are free and
+    // (the SQLite engine, the search worker, the icons) is served from ./public as Workers Static Assets: those requests are free and
     // unlimited and do not count against the daily Worker request limit, and 1.5 MB leaves the script.
     if (request.method === "GET") {
       const v = await appVersion();
       const stat = (body, type, extra = {}) => new Response(body, { headers: { "content-type": type, "cache-control": "no-cache", etag: `"${v}"`, ...extra } });
-      if (url.pathname === "/app.js") return request.headers.get("if-none-match") === `"${v}"` ? new Response(null, { status: 304 }) : stat(APP_JS.replace("__VERSION__", v), "text/javascript; charset=utf-8");
+      // x-app-version on "/" and "/app.js": the service worker keeps them under a build's name only when they are that build, since a
+      // deploy can answer one device from both builds for a few seconds.
+      if (url.pathname === "/app.js") return request.headers.get("if-none-match") === `"${v}"` ? new Response(null, { status: 304, headers: { "x-app-version": v } }) : stat(APP_JS.replace("__VERSION__", v), "text/javascript; charset=utf-8", { "x-app-version": v });
       if (url.pathname === "/sw.js") return stat(SW_JS.replace("__VERSION__", v), "text/javascript; charset=utf-8", { "service-worker-allowed": "/" });
       if (url.pathname === "/manifest.webmanifest") return stat(MANIFEST, "application/manifest+json");
       if (url.pathname === "/api/version") return json({ version: v });
@@ -7967,6 +8582,13 @@ export default {
       const auth = request.headers.get("Authorization") || "";
       const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
       const viaToken = !!(env.CLI_TOKEN && (await constantTimeEqual(token, env.CLI_TOKEN)));
+      // The broker token likewise: brokerApi answers every request it sends, refusing what it does not list
+      if (!viaToken && token && env.BROKER_TOKEN && (await constantTimeEqual(token, env.BROKER_TOKEN))) {
+        try { return await brokerApi(request, env, url); } catch (e) { return json({ error: e.message }, 500); }
+      }
+      if (!viaToken && token && env.AGENT_TOKEN && (await constantTimeEqual(token, env.AGENT_TOKEN))) {
+        try { return await agentApi(request, env, url); } catch (e) { return json({ error: e.message }, 500); }
+      }
       let ok; try { ok = viaToken || (await sessionValid(request, env)); } catch (e) { if (e.code !== "session_unavailable") throw e; return json({ error: "the hub cannot check the sign-in right now; try again" }, 503, { "retry-after": "30" }); }
       if (!ok) return json({ error: "unauthorized" }, 401);
       if (!viaToken && request.method !== "GET" && !sameOrigin()) return json({ error: "cross-origin request refused" }, 403);
@@ -7994,7 +8616,8 @@ export default {
       // precached: the 295 KB bundle was fetched a second time on the first launch of every build.
       let signedIn; try { signedIn = await sessionValid(request, env); } catch (e) { if (e.code !== "session_unavailable") throw e; return html("<p>The hub cannot check your sign-in right now. Try again in a minute.</p>", 503, { "retry-after": "30", ...NO_SCRIPT }); }
       if (signedIn) { const nonce = b64url(crypto.getRandomValues(new Uint8Array(18)));
-        return html(APP_HTML.replaceAll("__VERSION__", await appVersion()).replaceAll("__NONCE__", nonce), 200, { "x-app-shell": "1", "content-security-policy": SHELL_CSP.replace("__NONCE__", nonce) }); }
+        const v = await appVersion();
+        return html(APP_HTML.replaceAll("__VERSION__", v).replaceAll("__NONCE__", nonce), 200, { "x-app-shell": "1", "x-app-version": v, "content-security-policy": SHELL_CSP.replace("__NONCE__", nonce) }); }
       const cfg = env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? "1" : "0";
       const pw = env.UI_PASSWORD_DISABLED === "1" ? "0" : "1";
       return html(LOGIN_HTML.replace("__GOOGLE__", cfg).replace("__PASSWORD__", pw));

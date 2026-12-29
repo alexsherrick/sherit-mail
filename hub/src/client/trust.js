@@ -50,7 +50,7 @@ function trustedAuth(values) {
     const s = String(v || "").replace(/\s+/g, " ").trim(); const id = s.split(/[;\s]/)[0].toLowerCase();
     if (!TRUST_SERVERS.includes(id)) continue;
     const r = (k) => ((new RegExp("\\b" + k + "=([a-z]+)", "i").exec(s) || [])[1] || "").toLowerCase() || null;
-    // The domain's own policy for failures: Gmail writes "dmarc=fail (p=REJECT...)", Cloudflare "policy.dmarc=reject".
+    // The domain's own policy for failures: Gmail writes "dmarc=fail (p=REJECT ...)", Cloudflare "policy.dmarc=reject".
     const policy = ((/\bdmarc=\w+\s*\(p=(\w+)/i.exec(s) || /\bpolicy\.dmarc=(\w+)/i.exec(s) || [])[1] || "").toLowerCase() || null;
     return { server: id, dmarc: r("dmarc"), dkim: r("dkim"), spf: r("spf"), policy, from: ((/\bdmarc=\w+[^;]*?header\.from=([^\s;]+)/i.exec(s) || [])[1] || "").toLowerCase() };
   }
